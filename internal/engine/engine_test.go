@@ -225,3 +225,23 @@ func TestWriteReport(t *testing.T) {
 		}
 	}
 }
+
+// TestRunFailsWhenOutRootCannotBeCreated 验证：输出根目录无法前置创建时 Run 必须返回
+// 错误，而不是 (rep, nil) 静默成功。做法：让候选输出路径的父级是一个普通文件，使
+// os.MkdirAll 必然失败（Windows 上 os.Stat 对 file\out 报 ENOENT，ResolveOutDir 视其
+// 为不存在并原样返回该路径，随后前置 MkdirAll 报错触发此分支）。
+func TestRunFailsWhenOutRootCannotBeCreated(t *testing.T) {
+	src := t.TempDir()
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("not a dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	desired := filepath.Join(blocker, "out")
+	_, err := Run(Options{SrcDir: src, DesiredOutDir: desired}, nil)
+	if err == nil {
+		t.Fatal("want error when output root cannot be created")
+	}
+	if !strings.Contains(err.Error(), "创建输出目录失败") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

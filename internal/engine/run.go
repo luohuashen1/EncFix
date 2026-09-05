@@ -83,6 +83,11 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 	if outAbs == srcAbs || isInside(srcAbs, outAbs) {
 		return nil, fmt.Errorf("输出目录不能位于源目录内: %s", out)
 	}
+	// 前置创建输出根目录：若创建失败（ACL 拒绝、磁盘满等），作为致命错误返回，
+	// 而不是等到逐文件写入时才以单文件失败形式静默暴露。
+	if err := os.MkdirAll(outAbs, 0o755); err != nil {
+		return nil, fmt.Errorf("创建输出目录失败: %w", err)
+	}
 
 	target := opts.Target
 	if target == encodingx.Unknown {
@@ -113,6 +118,9 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 	err = filepath.WalkDir(srcAbs, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if d != nil && d.IsDir() {
+				if rel, rerr := filepath.Rel(srcAbs, path); rerr == nil {
+					emit(FileResult{RelPath: rel, Category: CatFailed, Note: "读取目录失败: " + err.Error()})
+				}
 				return filepath.SkipDir
 			}
 			return nil
