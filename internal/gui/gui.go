@@ -57,7 +57,7 @@ func (a *app) build() error {
 					Label{Text: "源工程目录:"},
 					LineEdit{AssignTo: &a.srcEdit},
 					PushButton{Text: "浏览…", OnClicked: a.browseSrc},
-					Label{Text: "输出目录:"},
+					Label{Text: "输出目录(可留空，默认同级):"},
 					LineEdit{AssignTo: &a.outEdit},
 					PushButton{Text: "浏览…", OnClicked: a.browseOut},
 				},
@@ -144,13 +144,18 @@ func (a *app) lines(s string) []string {
 func (a *app) start() {
 	src := strings.TrimSpace(a.srcEdit.Text())
 	out := strings.TrimSpace(a.outEdit.Text())
-	if src == "" || out == "" {
-		walk.MsgBox(a.mw, "提示", "请先选择源工程目录与输出目录。", walk.MsgBoxIconInformation)
+	if src == "" {
+		walk.MsgBox(a.mw, "提示", "请先选择源工程目录。输出目录可留空：默认输出到源工程同级的 <工程名>_<目标编码> 目录。", walk.MsgBoxIconInformation)
 		return
 	}
 	if _, err := os.Stat(src); err != nil {
 		walk.MsgBox(a.mw, "错误", "源目录不存在: "+src, walk.MsgBoxIconError)
 		return
+	}
+	// 输出目录留空：由引擎自动落到源工程同级的默认目录，这里先算出来给用户看。
+	descOut := out
+	if descOut == "" {
+		descOut = engine.DefaultOutDir(src, a.targetEncoding())
 	}
 	a.stopCh = make(chan struct{})
 	a.rep = nil
@@ -158,7 +163,10 @@ func (a *app) start() {
 	a.startBtn.SetEnabled(false)
 	a.stopBtn.SetEnabled(true)
 	a.logEdit.SetText("")
-	a.log("开始转换: " + src + " -> " + out)
+	a.log("开始转换: " + src + " -> " + descOut)
+	if out == "" {
+		a.log("输出目录为空，默认使用同级目录（同名非空时自动加 _1/_2）")
+	}
 	a.status.SetText("正在处理…")
 
 	opts := engine.Options{

@@ -314,3 +314,71 @@ func TestResolveReportPathEmptyDir(t *testing.T) {
 		t.Fatal("want error for empty report dir")
 	}
 }
+
+func TestDefaultOutDir(t *testing.T) {
+	parent := t.TempDir()
+	src := filepath.Join(parent, "my_project")
+
+	// UTF-8 目标 → 同级 <工程名>_utf8
+	got := DefaultOutDir(src, encodingx.UTF8)
+	want := filepath.Join(parent, "my_project_utf8")
+	if got != want {
+		t.Fatalf("DefaultOutDir(utf8) = %q, want %q", got, want)
+	}
+
+	// GBK 目标 → 同级 <工程名>_gbk
+	got = DefaultOutDir(src, encodingx.GBK)
+	want = filepath.Join(parent, "my_project_gbk")
+	if got != want {
+		t.Fatalf("DefaultOutDir(gbk) = %q, want %q", got, want)
+	}
+}
+
+// TestRunWithEmptyDesiredOut 验证：DesiredOutDir 为空时 Run 自动落到源工程同级的
+// <工程名>_<目标编码> 目录（并按冲突策略递增，不覆盖、不动源）。
+func TestRunWithEmptyDesiredOut(t *testing.T) {
+	src := buildFixture(t)
+	srcName := filepath.Base(src)
+	parent := filepath.Dir(src)
+	expected := filepath.Join(parent, srcName+"_utf8")
+
+	rep, err := Run(Options{SrcDir: src, DesiredOutDir: "", Target: encodingx.UTF8}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.OutDir != expected {
+		t.Fatalf("empty DesiredOutDir: OutDir = %q, want %q", rep.OutDir, expected)
+	}
+	if _, err := os.Stat(filepath.Join(expected, "src", "a.c")); err != nil {
+		t.Fatalf("默认输出目录中未生成 a.c: %v", err)
+	}
+}
+
+// TestRunWithEmptyDesiredOutCollision 验证：默认目录已存在且非空时自动用 _1，不覆盖。
+func TestRunWithEmptyDesiredOutCollision(t *testing.T) {
+	src := buildFixture(t)
+	srcName := filepath.Base(src)
+	parent := filepath.Dir(src)
+	expected := filepath.Join(parent, srcName+"_utf8")
+	// 先占用默认目录并放一个文件
+	if err := os.MkdirAll(expected, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(expected, "occupied.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 再跑一次，输出应落到 _1
+	rep, err := Run(Options{SrcDir: src, DesiredOutDir: "", Target: encodingx.UTF8}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want1 := expected + "_1"
+	if rep.OutDir != want1 {
+		t.Fatalf("collision: OutDir = %q, want %q", rep.OutDir, want1)
+	}
+	// 既有文件未被覆盖
+	data, _ := os.ReadFile(filepath.Join(expected, "occupied.txt"))
+	if string(data) != "x" {
+		t.Fatal("既有文件被覆盖")
+	}
+}

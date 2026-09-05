@@ -6,7 +6,7 @@
 
 ### 图形界面
 双击 `EncFix.exe`，按界面操作：
-1. 选择「源工程目录」（只读）与「输出目录」；
+1. 选择「源工程目录」（只读）；「输出目录」可留空 —— 默认输出到源工程同级的 `<工程名>_<目标编码>` 目录（如 `my_project_utf8`）；
 2. 选择目标编码（默认 UTF-8 无 BOM）；
 3. 「规则」区可编辑跳过目录与扩展名白名单（每行一项），点「重置默认」恢复；
 4. 点「开始转换」，实时查看日志；完成后可「导出报告」。
@@ -17,16 +17,16 @@
 
 ### 命令行
 ```
-EncFix.exe convert -src D:\proj -out D:\proj_utf8 -target utf-8
+EncFix.exe convert -src D:\proj -target utf-8
 EncFix.exe convert -src D:\proj -out D:\proj_utf8 -target gbk -report D:\reports
-EncFix.exe convert -src D:\proj -out D:\proj_utf8 -add-ext .vue,.tsx -skip-dirs tmp
+EncFix.exe convert -src D:\proj -target utf-8 -add-ext .vue,.tsx -skip-dirs tmp
 ```
 
 参数：
 | 参数 | 说明 |
 |---|---|
 | `-src` | 源工程目录（必填，只读） |
-| `-out` | 期望输出目录（必填；非空时自动用 `_1`、`_2`…） |
+| `-out` | 期望输出目录（可选；省略时默认输出到源工程同级 `<工程名>_<目标编码>`，如 `my_project_utf8`） |
 | `-target` | `utf-8`（默认）/ `gbk` / `gb2312`（等同 gbk） |
 | `-report` | 可选，报告输出目录（不存在则自动创建）；文件名自动生成为 `<工程目录名>_<年月日>_<时分秒>.md` |
 | `-add-ext` | 追加参与转换的扩展名，逗号分隔，可重复 |

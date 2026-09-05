@@ -30,8 +30,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `EncFix 编码统一工具
 用法:
-  encfix convert -src <源目录> -out <输出目录> [-target utf-8|gbk|gb2312] [-report 报告输出目录] [-add-ext .vue,.tsx] [-skip-dirs 目录名,...]
+  encfix convert -src <源目录> [-out <输出目录>] [-target utf-8|gbk|gb2312] [-report 报告输出目录] [-add-ext .vue,.tsx] [-skip-dirs 目录名,...]
 
+-out 省略时默认输出到源工程同级的 <工程名>_<目标编码> 目录（如 my_project_utf8）；
 报告文件名自动生成为 <工程目录名>_<年月日>_<时分秒>.md；不带参数启动进入图形界面。`)
 }
 
@@ -39,7 +40,7 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	src := fs.String("src", "", "源工程目录")
-	out := fs.String("out", "", "期望输出目录")
+	out := fs.String("out", "", "期望输出目录(可选；省略时自动输出到源工程同级)")
 	target := fs.String("target", "utf-8", "目标编码: utf-8|gbk|gb2312")
 	report := fs.String("report", "", "报告输出目录(可选，文件名自动生成)")
 	var addExts, skipDirs multiFlag
@@ -54,8 +55,8 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "无效的目标编码: %s（可选 utf-8 / gbk / gb2312）\n", *target)
 		return 2
 	}
-	if strings.TrimSpace(*src) == "" || strings.TrimSpace(*out) == "" {
-		fmt.Fprintln(stderr, "必须提供 -src 与 -out 参数")
+	if strings.TrimSpace(*src) == "" {
+		fmt.Fprintln(stderr, "必须提供 -src 参数（-out 可省略：默认输出到源工程同级的 <工程名>_<目标编码> 目录）")
 		return 2
 	}
 

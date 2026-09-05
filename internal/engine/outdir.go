@@ -4,8 +4,28 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+
+	"encfix/internal/encodingx"
 )
+
+// DefaultOutDir 返回源工程同级的默认输出目录：<父目录>/<工程名>_<目标编码名>，
+// 例如 D:\work\my_project + UTF-8 → D:\work\my_project_utf8。
+func DefaultOutDir(srcDir string, target encodingx.Encoding) string {
+	parent := filepath.Dir(filepath.Clean(srcDir))
+	base := projectBaseName(srcDir)
+	return filepath.Join(parent, fmt.Sprintf("%s_%s", base, encodingSuffix(target)))
+}
+
+func encodingSuffix(e encodingx.Encoding) string {
+	switch e {
+	case encodingx.GBK:
+		return "gbk"
+	default:
+		return "utf8"
+	}
+}
 
 // ResolveOutDir 按冲突策略解析实际输出目录：
 // 目标路径不存在或为空目录则直接使用；否则依次尝试 "_1"、"_2"…

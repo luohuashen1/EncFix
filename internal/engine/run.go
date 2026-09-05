@@ -74,6 +74,14 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 	if err != nil || !fi.IsDir() {
 		return nil, fmt.Errorf("源目录无效: %v", opts.SrcDir)
 	}
+	target := opts.Target
+	if target == encodingx.Unknown {
+		target = encodingx.UTF8
+	}
+	// DesiredOutDir 为空时默认输出到源工程同级的 <工程名>_<目标编码> 目录。
+	if strings.TrimSpace(opts.DesiredOutDir) == "" {
+		opts.DesiredOutDir = DefaultOutDir(opts.SrcDir, target)
+	}
 	srcAbs, _ := filepath.Abs(opts.SrcDir)
 	out, err := ResolveOutDir(opts.DesiredOutDir)
 	if err != nil {
@@ -89,10 +97,6 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 		return nil, fmt.Errorf("创建输出目录失败: %w", err)
 	}
 
-	target := opts.Target
-	if target == encodingx.Unknown {
-		target = encodingx.UTF8
-	}
 	skips := opts.SkipDirNames
 	if len(skips) == 0 {
 		skips = DefaultSkipDirs

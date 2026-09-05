@@ -92,13 +92,13 @@ func TestRunTargetGB2312EquivGBK(t *testing.T) {
 
 func TestRunUsageErrors(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	src := t.TempDir()
-	// 缺 -out
-	if code := Run([]string{"convert", "-src", src}, &stdout, &stderr); code != 2 {
-		t.Fatalf("missing -out want 2, got %d", code)
+	// 缺 -src（-out 可省略，不再报错）
+	if code := Run([]string{"convert", "-out", filepath.Join(t.TempDir(), "o")}, &stdout, &stderr); code != 2 {
+		t.Fatalf("missing -src want 2, got %d", code)
 	}
 	// 非法目标
 	stderr.Reset()
+	src := t.TempDir()
 	if code := Run([]string{"convert", "-src", src, "-out", filepath.Join(t.TempDir(), "o"), "-target", "big5"}, &stdout, &stderr); code != 2 {
 		t.Fatalf("bad target want 2, got %d", code)
 	}
@@ -114,5 +114,29 @@ func TestRunSrcMissing(t *testing.T) {
 	code := Run([]string{"convert", "-src", filepath.Join(t.TempDir(), "nope"), "-out", filepath.Join(t.TempDir(), "o")}, &stdout, &stderr)
 	if code != 1 {
 		t.Fatalf("missing src dir want 1, got %d", code)
+	}
+}
+
+func TestRunConvertNoOutDefaultsToSibling(t *testing.T) {
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "a.c"), gbkBytes("// 你好"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 省略 -out：应输出到源工程同级的 <工程名>_utf8
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"convert", "-src", src, "-target", "utf-8"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr.String())
+	}
+	expected := filepath.Join(filepath.Dir(src), filepath.Base(src)+"_utf8")
+	if !strings.Contains(stdout.String(), "实际输出目录: "+expected) {
+		t.Fatalf("stdout 未打印默认同级输出目录 %q:\n%s", expected, stdout.String())
+	}
+	outData, err := os.ReadFile(filepath.Join(expected, "a.c"))
+	if err != nil {
+		t.Fatalf("默认输出目录中未生成 a.c: %v", err)
+	}
+	if !bytes.Contains(outData, []byte("你好")) {
+		t.Fatalf("输出未转 UTF-8: % x", outData)
 	}
 }
