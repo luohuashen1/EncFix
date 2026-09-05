@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"encfix/internal/encodingx"
 	"encfix/internal/engine"
@@ -29,9 +30,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `EncFix 编码统一工具
 用法:
-  encfix convert -src <源目录> -out <输出目录> [-target utf-8|gbk|gb2312] [-report 报告文件] [-add-ext .vue,.tsx] [-skip-dirs 目录名,...]
+  encfix convert -src <源目录> -out <输出目录> [-target utf-8|gbk|gb2312] [-report 报告输出目录] [-add-ext .vue,.tsx] [-skip-dirs 目录名,...]
 
-不带参数启动进入图形界面。`)
+报告文件名自动生成为 <工程目录名>_<年月日>_<时分秒>.md；不带参数启动进入图形界面。`)
 }
 
 func runConvert(args []string, stdout, stderr io.Writer) int {
@@ -40,7 +41,7 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 	src := fs.String("src", "", "源工程目录")
 	out := fs.String("out", "", "期望输出目录")
 	target := fs.String("target", "utf-8", "目标编码: utf-8|gbk|gb2312")
-	report := fs.String("report", "", "报告文件路径(可选)")
+	report := fs.String("report", "", "报告输出目录(可选，文件名自动生成)")
 	var addExts, skipDirs multiFlag
 	fs.Var(&addExts, "add-ext", "追加白名单扩展名(逗号分隔，可重复)")
 	fs.Var(&skipDirs, "skip-dirs", "追加跳过目录名(逗号分隔，可重复)")
@@ -94,7 +95,12 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 		converted, noChange, copied, failed, skipped)
 
 	if *report != "" {
-		f, err := os.Create(*report)
+		reportPath, rerr := engine.ResolveReportPath(rep.SrcDir, *report, time.Now())
+		if rerr != nil {
+			fmt.Fprintf(stderr, "解析报告路径失败: %v\n", rerr)
+			return 1
+		}
+		f, err := os.Create(reportPath)
 		if err != nil {
 			fmt.Fprintf(stderr, "写入报告失败: %v\n", err)
 			return 1
@@ -104,6 +110,7 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "写入报告失败: %v\n", err)
 			return 1
 		}
+		fmt.Fprintf(stdout, "报告文件: %s\n", reportPath)
 	}
 	return 0
 }

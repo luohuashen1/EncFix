@@ -229,14 +229,19 @@ func (a *app) export() {
 	if a.rep == nil {
 		return
 	}
+	// 选择报告输出目录，文件名自动生成：<工程目录名>_<年月日>_<时分秒>.md
 	dlg := new(walk.FileDialog)
-	dlg.Title = "导出报告"
-	dlg.Filter = "文本文件 (*.txt)|*.txt"
-	ok, err := dlg.ShowSave(a.mw)
+	dlg.Title = "选择报告保存目录"
+	ok, err := dlg.ShowBrowseFolder(a.mw)
 	if err != nil || !ok {
 		return
 	}
-	f, err := os.Create(dlg.FilePath)
+	reportPath, err := engine.ResolveReportPath(a.rep.SrcDir, dlg.FilePath, time.Now())
+	if err != nil {
+		walk.MsgBox(a.mw, "错误", "解析报告路径失败: "+err.Error(), walk.MsgBoxIconError)
+		return
+	}
+	f, err := os.Create(reportPath)
 	if err != nil {
 		walk.MsgBox(a.mw, "错误", "创建报告文件失败: "+err.Error(), walk.MsgBoxIconError)
 		return
@@ -246,5 +251,5 @@ func (a *app) export() {
 		walk.MsgBox(a.mw, "错误", "写入报告失败: "+err.Error(), walk.MsgBoxIconError)
 		return
 	}
-	a.log("报告已导出: " + dlg.FilePath)
+	a.log("报告已导出: " + reportPath)
 }

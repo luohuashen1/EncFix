@@ -13,10 +13,12 @@
 
 输出目录若已存在且非空，工具会自动改在 `xxx_1`、`xxx_2`… 中输出，绝不覆盖既有文件。
 
+报告保存：GUI 点「导出报告」或命令行带 `-report` 时，只需指定一个**输出目录**，文件名自动生成为 `<工程目录名>_<年月日>_<时分秒>.md`（如 `my_project_20260905_153012.md`）；同名文件已存在时自动追加 `_1`、`_2`…，绝不覆盖。报告为 Markdown 格式（UTF-8，无 BOM）。
+
 ### 命令行
 ```
 EncFix.exe convert -src D:\proj -out D:\proj_utf8 -target utf-8
-EncFix.exe convert -src D:\proj -out D:\proj_utf8 -target gbk -report report.txt
+EncFix.exe convert -src D:\proj -out D:\proj_utf8 -target gbk -report D:\reports
 EncFix.exe convert -src D:\proj -out D:\proj_utf8 -add-ext .vue,.tsx -skip-dirs tmp
 ```
 
@@ -26,7 +28,7 @@ EncFix.exe convert -src D:\proj -out D:\proj_utf8 -add-ext .vue,.tsx -skip-dirs 
 | `-src` | 源工程目录（必填，只读） |
 | `-out` | 期望输出目录（必填；非空时自动用 `_1`、`_2`…） |
 | `-target` | `utf-8`（默认）/ `gbk` / `gb2312`（等同 gbk） |
-| `-report` | 可选，UTF-8 文本报告路径 |
+| `-report` | 可选，报告输出目录（不存在则自动创建）；文件名自动生成为 `<工程目录名>_<年月日>_<时分秒>.md` |
 | `-add-ext` | 追加参与转换的扩展名，逗号分隔，可重复 |
 | `-skip-dirs` | 追加跳过目录名，逗号分隔，可重复 |
 

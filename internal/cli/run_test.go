@@ -24,23 +24,45 @@ func TestRunConvert(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "out")
-	report := filepath.Join(t.TempDir(), "report.txt")
+	reportDir := filepath.Join(t.TempDir(), "reports")
 
 	var stdout, stderr bytes.Buffer
-	code := Run([]string{"convert", "-src", src, "-out", out, "-target", "utf-8", "-report", report}, &stdout, &stderr)
+	code := Run([]string{"convert", "-src", src, "-out", out, "-target", "utf-8", "-report", reportDir}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("exit code = %d, stderr: %s", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "实际输出目录") {
 		t.Fatalf("stdout 缺少实际输出目录:\n%s", stdout.String())
 	}
-	// 报告文件存在且为 UTF-8
+	if !strings.Contains(stdout.String(), "报告文件") {
+		t.Fatalf("stdout 缺少报告文件路径:\n%s", stdout.String())
+	}
+	// 报告目录下自动生成 工程名_时间.md（仅一个 .md 文件）
+	entries, err := os.ReadDir(reportDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mdFiles []string
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) == ".md" {
+			mdFiles = append(mdFiles, filepath.Join(reportDir, e.Name()))
+		}
+	}
+	if len(mdFiles) != 1 {
+		t.Fatalf("期望生成 1 个 .md 报告，实际 %d 个: %v", len(mdFiles), entries)
+	}
+	report := mdFiles[0]
+	// 文件名含工程目录名（src 的 base）与时间戳
+	if !strings.Contains(filepath.Base(report), filepath.Base(src)+"_20") {
+		t.Fatalf("报告文件名缺少 工程名_时间: %s", filepath.Base(report))
+	}
+	// 内容为 Markdown 且无 BOM
 	data, err := os.ReadFile(report)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(data, []byte("转换报告")) {
-		t.Fatal("report 内容异常")
+	if !bytes.Contains(data, []byte("# EncFix 转换报告")) {
+		t.Fatal("report 不是 Markdown")
 	}
 	if bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}) {
 		t.Fatal("report 不应带 BOM")

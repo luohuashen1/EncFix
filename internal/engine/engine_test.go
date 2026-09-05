@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"encfix/internal/encodingx"
 
@@ -219,7 +220,22 @@ func TestWriteReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := buf.String()
-	for _, want := range []string{"转换报告", "实际输出目录", "已转换", "无需转换", "原样复制", "转换失败", "跳过", "a.c", ".git"} {
+	// Markdown 结构断言：一级标题、统计表格表头、文件清单表头
+	for _, want := range []string{
+		"# EncFix 转换报告",
+		"| 项目 | 数量 |",
+		"| 已转换 | 2 |",
+		"| 原样复制 | 2 |",
+		"| 跳过 | 2 |",
+		"## 文件清单",
+		"| 分类 | 文件 | 说明 |",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("report missing %q:\n%s", want, s)
+		}
+	}
+	// 逐文件行仍在
+	for _, want := range []string{"a.c", ".git", "GBK/GB2312", "→"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("report missing %q:\n%s", want, s)
 		}
@@ -243,5 +259,58 @@ func TestRunFailsWhenOutRootCannotBeCreated(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "创建输出目录失败") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestResolveReportPath(t *testing.T) {
+	reportDir := t.TempDir()
+	// 源工程目录名取末级：D:\work\my_project -> my_project
+	srcDir := filepath.Join(filepath.FromSlash("D:/work"), "my_project")
+	now := time.Date(2026, 9, 5, 15, 30, 12, 0, time.Local)
+
+	// 目标目录下无同名文件：直接生成 工程名_时间.md
+	got, err := ResolveReportPath(srcDir, reportDir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(reportDir, "my_project_20260905_153012.md")
+	if got != want {
+		t.Fatalf("ResolveReportPath = %q, want %q", got, want)
+	}
+
+	// 已存在同名文件：追加 _1（不覆盖）
+	if err := os.WriteFile(want, []byte("旧报告"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := ResolveReportPath(srcDir, reportDir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want2 := filepath.Join(reportDir, "my_project_20260905_153012_1.md")
+	if got2 != want2 {
+		t.Fatalf("ResolveReportPath(同名) = %q, want %q", got2, want2)
+	}
+	// 旧报告未被覆盖
+	data, _ := os.ReadFile(want)
+	if string(data) != "旧报告" {
+		t.Fatalf("同名文件被覆盖: %q", data)
+	}
+
+	// _1 也占用：继续 _2
+	if err := os.WriteFile(want2, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got3, err := ResolveReportPath(srcDir, reportDir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want3 := filepath.Join(reportDir, "my_project_20260905_153012_2.md"); got3 != want3 {
+		t.Fatalf("ResolveReportPath = %q, want %q", got3, want3)
+	}
+}
+
+func TestResolveReportPathEmptyDir(t *testing.T) {
+	if _, err := ResolveReportPath("C:\\proj", "", time.Now()); err == nil {
+		t.Fatal("want error for empty report dir")
 	}
 }
