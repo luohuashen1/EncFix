@@ -1,0 +1,227 @@
+package engine
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"encfix/internal/encodingx"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
+)
+
+func gbkBytes(s string) []byte {
+	out, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(s))
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+// 构造混合编码夹具：a.c=GBK、b.py=UTF-8(中文)、c.txt=ASCII、d.png=假二进制、
+// e.dat=白名单外文本(原样复制)、sub/.git 内文件(跳过)、bin 目录(跳过)。
+func buildFixture(t *testing.T) string {
+	t.Helper()
+	src := t.TempDir()
+	write := func(rel string, data []byte) {
+		p := filepath.Join(src, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gbk := gbkBytes("int main() { printf(\"你好，世界\"); }")
+	write("src/a.c", gbk)
+	write("src/b.py", []byte("# coding 你好\nprint('hello')"))
+	write("src/c.txt", []byte("plain ascii"))
+	write("src/d.png", []byte{0x89, 0x50, 0x4E, 0x47, 0xFF, 0x00, 0x81})
+	write("src/e.dat", []byte("some text with utf8 \xe4\xbd\xa0"))
+	write("src/sub/keep.go", gbkBytes("package sub // 你好"))
+	write("src/sub/.git/config", []byte("git internal"))
+	write("src/bin/app.bin", []byte{0x00, 0x01, 0x02})
+	return src
+}
+
+func runFixture(t *testing.T, src string, target encodingx.Encoding) (*Report, string) {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "out")
+	rep, err := Run(Options{SrcDir: src, DesiredOutDir: out, Target: target}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep, rep.OutDir
+}
+
+func TestRunConvertsToUTF8(t *testing.T) {
+	src := buildFixture(t)
+	rep, out := runFixture(t, src, encodingx.UTF8)
+
+	// a.c 由 GBK 转 UTF-8
+	data, err := os.ReadFile(filepath.Join(out, "src", "a.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte("你好，世界")) {
+		t.Fatalf("a.c 未转为 UTF-8: % x", data)
+	}
+	if bytes.Contains(data, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatal("输出不得含 UTF-8 BOM")
+	}
+	// b.py 保持 UTF-8 原样
+	data, _ = os.ReadFile(filepath.Join(out, "src", "b.py"))
+	if !bytes.Equal(data, []byte("# coding 你好\nprint('hello')")) {
+		t.Fatalf("b.py 被意外改动: % x", data)
+	}
+	// c.txt ASCII 原样
+	data, _ = os.ReadFile(filepath.Join(out, "src", "c.txt"))
+	if string(data) != "plain ascii" {
+		t.Fatal("c.txt 被意外改动")
+	}
+	// d.png 二进制原样复制
+	data, _ = os.ReadFile(filepath.Join(out, "src", "d.png"))
+	if !bytes.Equal(data, []byte{0x89, 0x50, 0x4E, 0x47, 0xFF, 0x00, 0x81}) {
+		t.Fatal("d.png 未原样复制")
+	}
+	// e.dat 白名单外原样复制
+	data, _ = os.ReadFile(filepath.Join(out, "src", "e.dat"))
+	if string(data) != "some text with utf8 \xe4\xbd\xa0" {
+		t.Fatal("e.dat 未原样复制")
+	}
+	// .git 与 bin 子树不存在
+	if _, err := os.Stat(filepath.Join(out, "src", "sub", ".git")); !os.IsNotExist(err) {
+		t.Fatal(".git 子树应被跳过")
+	}
+	if _, err := os.Stat(filepath.Join(out, "src", "bin")); !os.IsNotExist(err) {
+		t.Fatal("bin 目录应被跳过")
+	}
+	// sub/keep.go 存在且被转换
+	data, _ = os.ReadFile(filepath.Join(out, "src", "sub", "keep.go"))
+	if !bytes.Contains(data, []byte("你好")) {
+		t.Fatalf("keep.go 未转换: % x", data)
+	}
+
+	converted, noChange, copied, failed, skipped := rep.Counts()
+	if converted != 2 { // a.c、keep.go
+		t.Fatalf("converted = %d want 2", converted)
+	}
+	if noChange != 2 { // b.py、c.txt
+		t.Fatalf("noChange = %d want 2", noChange)
+	}
+	if copied != 2 { // d.png、e.dat
+		t.Fatalf("copied = %d want 2", copied)
+	}
+	if failed != 0 {
+		t.Fatalf("failed = %d want 0", failed)
+	}
+	if skipped != 2 { // sub/.git、bin
+		t.Fatalf("skipped = %d want 2", skipped)
+	}
+}
+
+func TestRunTargetGBKUnrepresentableCopies(t *testing.T) {
+	src := t.TempDir()
+	// UTF-8 中文 + emoji 两个文件，目标 GBK
+	if err := os.WriteFile(filepath.Join(src, "ok.py"), []byte("print('中文')"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	emoji := []byte("emoji \xF0\x9F\x98\x80 here")
+	if err := os.WriteFile(filepath.Join(src, "bad.py"), emoji, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	rep, err := Run(Options{SrcDir: src, DesiredOutDir: out, Target: encodingx.GBK}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ok.py 转成 GBK
+	data, _ := os.ReadFile(filepath.Join(out, "ok.py"))
+	if !bytes.Equal(data, gbkBytes("print('中文')")) {
+		t.Fatalf("ok.py 未转 GBK: % x", data)
+	}
+	// bad.py 转换失败：保留原 UTF-8 字节
+	data, _ = os.ReadFile(filepath.Join(out, "bad.py"))
+	if !bytes.Equal(data, emoji) {
+		t.Fatalf("bad.py 应原样保留: % x", data)
+	}
+	// 按文件名断言分类，不依赖遍历顺序
+	cat := map[string]Category{}
+	for _, r := range rep.Results {
+		cat[r.RelPath] = r.Category
+	}
+	if cat["ok.py"] != CatConverted {
+		t.Fatalf("ok.py category = %v want %v", cat["ok.py"], CatConverted)
+	}
+	if cat["bad.py"] != CatFailed {
+		t.Fatalf("bad.py category = %v want %v", cat["bad.py"], CatFailed)
+	}
+}
+
+func TestRunRefusesOutInsideSrc(t *testing.T) {
+	src := buildFixture(t)
+	inner := filepath.Join(src, "converted")
+	_, err := Run(Options{SrcDir: src, DesiredOutDir: inner}, nil)
+	if err == nil {
+		t.Fatal("want error when out dir is inside src")
+	}
+	if !strings.Contains(err.Error(), "源目录") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRunSourceUnmodified(t *testing.T) {
+	src := buildFixture(t)
+	before := map[string][]byte{}
+	err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, _ := os.ReadFile(p)
+		rel, _ := filepath.Rel(src, p)
+		before[rel] = data
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runFixture(t, src, encodingx.UTF8)
+	after := map[string][]byte{}
+	err = filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, _ := os.ReadFile(p)
+		rel, _ := filepath.Rel(src, p)
+		after[rel] = data
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != len(after) {
+		t.Fatalf("source file count changed: %d -> %d", len(before), len(after))
+	}
+	for rel, data := range before {
+		if !bytes.Equal(data, after[rel]) {
+			t.Fatalf("source file %s modified", rel)
+		}
+	}
+}
+
+func TestWriteReport(t *testing.T) {
+	src := buildFixture(t)
+	rep, _ := runFixture(t, src, encodingx.UTF8)
+	var buf bytes.Buffer
+	if err := WriteReport(&buf, rep); err != nil {
+		t.Fatal(err)
+	}
+	s := buf.String()
+	for _, want := range []string{"转换报告", "实际输出目录", "已转换", "无需转换", "原样复制", "转换失败", "跳过", "a.c", ".git"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("report missing %q:\n%s", want, s)
+		}
+	}
+}

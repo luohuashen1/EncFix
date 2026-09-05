@@ -1,0 +1,211 @@
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"encfix/internal/encodingx"
+)
+
+type Category string
+
+const (
+	CatConverted Category = "已转换"
+	CatNoChange  Category = "无需转换"
+	CatCopied    Category = "原样复制"
+	CatFailed    Category = "转换失败"
+	CatSkipped   Category = "跳过"
+)
+
+type FileResult struct {
+	RelPath  string
+	Category Category
+	SrcEnc   encodingx.Encoding
+	Note     string
+}
+
+type Report struct {
+	SrcDir    string
+	OutDir    string
+	Target    encodingx.Encoding
+	Cancelled bool
+	StartedAt time.Time
+	Results   []FileResult
+}
+
+func (r *Report) Counts() (converted, noChange, copied, failed, skipped int) {
+	for _, res := range r.Results {
+		switch res.Category {
+		case CatConverted:
+			converted++
+		case CatNoChange:
+			noChange++
+		case CatCopied:
+			copied++
+		case CatFailed:
+			failed++
+		case CatSkipped:
+			skipped++
+		}
+	}
+	return converted, noChange, copied, failed, skipped
+}
+
+func cancelled(c <-chan struct{}) bool {
+	if c == nil {
+		return false
+	}
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+// Run 遍历 src 目录，把文本文件统一重编码为目标编码并镜像输出到新目录。
+func Run(opts Options, progress func(FileResult)) (*Report, error) {
+	fi, err := os.Stat(opts.SrcDir)
+	if err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("源目录无效: %v", opts.SrcDir)
+	}
+	srcAbs, _ := filepath.Abs(opts.SrcDir)
+	out, err := ResolveOutDir(opts.DesiredOutDir)
+	if err != nil {
+		return nil, fmt.Errorf("解析输出目录失败: %w", err)
+	}
+	outAbs, _ := filepath.Abs(out)
+	if outAbs == srcAbs || isInside(srcAbs, outAbs) {
+		return nil, fmt.Errorf("输出目录不能位于源目录内: %s", out)
+	}
+
+	target := opts.Target
+	if target == encodingx.Unknown {
+		target = encodingx.UTF8
+	}
+	skips := opts.SkipDirNames
+	if len(skips) == 0 {
+		skips = DefaultSkipDirs
+	}
+	exts := opts.TextExts
+	if len(exts) == 0 {
+		exts = DefaultTextExts
+	}
+	skipSet := dirSet(skips)
+	whiteSet := extSet(exts)
+
+	rep := &Report{SrcDir: srcAbs, OutDir: outAbs, Target: target, StartedAt: time.Now()}
+
+	if progress == nil {
+		progress = func(FileResult) {}
+	}
+
+	emit := func(res FileResult) {
+		rep.Results = append(rep.Results, res)
+		progress(res)
+	}
+
+	err = filepath.WalkDir(srcAbs, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, rerr := filepath.Rel(srcAbs, path)
+		if rerr != nil {
+			return nil
+		}
+		if cancelled(opts.Cancel) {
+			rep.Cancelled = true
+			return fs.SkipAll
+		}
+		if d.IsDir() {
+			if rel == "." {
+				return nil
+			}
+			if skipSet[strings.ToLower(d.Name())] {
+				emit(FileResult{RelPath: rel, Category: CatSkipped})
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		processFile(path, rel, outAbs, whiteSet, target, emit)
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.SkipAll) {
+		return nil, fmt.Errorf("遍历源目录失败: %w", err)
+	}
+	return rep, nil
+}
+
+func isInside(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func processFile(path, rel, outDir string, whiteSet map[string]bool, target encodingx.Encoding, emit func(FileResult)) {
+	dst := filepath.Join(outDir, rel)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		emit(FileResult{RelPath: rel, Category: CatFailed, Note: "创建输出目录失败: " + err.Error()})
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		emit(FileResult{RelPath: rel, Category: CatFailed, Note: "读取失败: " + err.Error()})
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(path))
+	if !whiteSet[ext] {
+		writeRaw(dst, data, rel, CatCopied, encodingx.Unknown, "", emit)
+		return
+	}
+
+	src := encodingx.Detect(data)
+	switch src {
+	case encodingx.ASCII:
+		writeRaw(dst, data, rel, CatNoChange, src, "", emit)
+	case encodingx.Unknown:
+		writeRaw(dst, data, rel, CatCopied, src, "", emit)
+	default:
+		if (src == encodingx.GBK && target == encodingx.GBK) ||
+			(src == encodingx.UTF8 && target == encodingx.UTF8) {
+			writeRaw(dst, data, rel, CatNoChange, src, "", emit)
+			return
+		}
+		out, cerr := encodingx.Convert(data, src, target)
+		if cerr != nil {
+			if errors.Is(cerr, encodingx.ErrUnrepresentable) {
+				writeRaw(dst, data, rel, CatFailed, src, "目标编码无法表示部分字符，保留原文件", emit)
+			} else {
+				writeRaw(dst, data, rel, CatCopied, src, "转换失败: "+cerr.Error(), emit)
+			}
+			return
+		}
+		cat := CatConverted
+		if string(out) == string(data) {
+			cat = CatNoChange
+		}
+		if err := os.WriteFile(dst, out, 0o644); err != nil {
+			emit(FileResult{RelPath: rel, Category: CatFailed, Note: "写入失败: " + err.Error()})
+			return
+		}
+		emit(FileResult{RelPath: rel, Category: cat, SrcEnc: src})
+	}
+}
+
+func writeRaw(dst string, data []byte, rel string, cat Category, src encodingx.Encoding, note string, emit func(FileResult)) {
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
+		emit(FileResult{RelPath: rel, Category: CatFailed, Note: "写入失败: " + err.Error()})
+		return
+	}
+	emit(FileResult{RelPath: rel, Category: cat, SrcEnc: src, Note: note})
+}
