@@ -1,0 +1,5 @@
+# 构建产物与本地工具链
+EncFix.exe
+*.exe
+.tools/
+dist/
