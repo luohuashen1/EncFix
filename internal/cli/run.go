@@ -1,0 +1,140 @@
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"encfix/internal/encodingx"
+	"encfix/internal/engine"
+)
+
+func Run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		printUsage(stdout)
+		return 0
+	}
+	switch args[0] {
+	case "convert":
+		return runConvert(args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "未知子命令: %s\n\n", args[0])
+		printUsage(stderr)
+		return 2
+	}
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, `EncFix 编码统一工具
+用法:
+  encfix convert -src <源目录> -out <输出目录> [-target utf-8|gbk|gb2312] [-report 报告文件] [-add-ext .vue,.tsx] [-skip-dirs 目录名,...]
+
+不带参数启动进入图形界面。`)
+}
+
+func runConvert(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	src := fs.String("src", "", "源工程目录")
+	out := fs.String("out", "", "期望输出目录")
+	target := fs.String("target", "utf-8", "目标编码: utf-8|gbk|gb2312")
+	report := fs.String("report", "", "报告文件路径(可选)")
+	var addExts, skipDirs multiFlag
+	fs.Var(&addExts, "add-ext", "追加白名单扩展名(逗号分隔，可重复)")
+	fs.Var(&skipDirs, "skip-dirs", "追加跳过目录名(逗号分隔，可重复)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	tgt, ok := parseTarget(*target)
+	if !ok {
+		fmt.Fprintf(stderr, "无效的目标编码: %s（可选 utf-8 / gbk / gb2312）\n", *target)
+		return 2
+	}
+	if strings.TrimSpace(*src) == "" || strings.TrimSpace(*out) == "" {
+		fmt.Fprintln(stderr, "必须提供 -src 与 -out 参数")
+		return 2
+	}
+
+	exts := append([]string{}, engine.DefaultTextExts...)
+	exts = append(exts, addExts.split()...)
+	skips := append([]string{}, engine.DefaultSkipDirs...)
+	skips = append(skips, skipDirs.split()...)
+
+	opts := engine.Options{
+		SrcDir:        *src,
+		DesiredOutDir: *out,
+		Target:        tgt,
+		TextExts:      exts,
+		SkipDirNames:  skips,
+	}
+	rep, err := engine.Run(opts, func(res engine.FileResult) {
+		line := fmt.Sprintf("[%s]\t%s", res.Category, res.RelPath)
+		if res.Category == engine.CatConverted {
+			line += fmt.Sprintf("\t%s -> %s", res.SrcEnc.String(), tgt.String())
+		}
+		if res.Note != "" {
+			line += "\t" + res.Note
+		}
+		fmt.Fprintln(stdout, line)
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "错误: %v\n", err)
+		return 1
+	}
+
+	converted, noChange, copied, failed, skipped := rep.Counts()
+	fmt.Fprintf(stdout, "\n实际输出目录: %s\n", rep.OutDir)
+	if rep.Cancelled {
+		fmt.Fprintln(stdout, "状态: 已停止（输出不完整）")
+	}
+	fmt.Fprintf(stdout, "统计: 已转换 %d | 无需转换 %d | 原样复制 %d | 转换失败 %d | 跳过 %d\n",
+		converted, noChange, copied, failed, skipped)
+
+	if *report != "" {
+		f, err := os.Create(*report)
+		if err != nil {
+			fmt.Fprintf(stderr, "写入报告失败: %v\n", err)
+			return 1
+		}
+		defer f.Close()
+		if err := engine.WriteReport(f, rep); err != nil {
+			fmt.Fprintf(stderr, "写入报告失败: %v\n", err)
+			return 1
+		}
+	}
+	return 0
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error {
+	*m = append(*m, v)
+	return nil
+}
+func (m multiFlag) split() []string {
+	var out []string
+	for _, item := range m {
+		for _, part := range strings.Split(item, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				out = append(out, part)
+			}
+		}
+	}
+	return out
+}
+
+func parseTarget(s string) (encodingx.Encoding, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "utf-8", "utf8":
+		return encodingx.UTF8, true
+	case "gbk", "gb2312":
+		return encodingx.GBK, true
+	default:
+		return encodingx.Unknown, false
+	}
+}
