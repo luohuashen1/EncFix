@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -149,7 +148,7 @@ func Format(opts Options, progress func(FileResult)) (*Result, error) {
 			return nil, fmt.Errorf("解包内置 clang-format 失败: %w", err)
 		}
 	}
-	if out, err := exec.Command(exePath, "--version").CombinedOutput(); err != nil {
+	if out, err := newCommand(exePath, "--version").CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
 			msg = err.Error()
@@ -282,7 +281,7 @@ func formatFile(exePath, styleArg, path, rel string, emit func(FileResult)) {
 		return
 	}
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(exePath, styleArg, path)
+	cmd := newCommand(exePath, styleArg, path)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

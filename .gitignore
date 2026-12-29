@@ -5,3 +5,4 @@ EncFix.exe
 !internal/clangfmt/clang-format.exe
 .tools/
 dist/
+*.exe~
