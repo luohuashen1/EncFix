@@ -90,10 +90,27 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 		target = encodingx.UTF8
 	}
 	srcAbs, _ := filepath.Abs(opts.SrcDir)
+	skips := opts.SkipDirNames
+	if len(skips) == 0 {
+		skips = DefaultSkipDirs
+	}
+	exts := opts.TextExts
+	if len(exts) == 0 {
+		exts = DefaultTextExts
+	}
+	skipSet := dirSet(skips)
+	whiteSet := extSet(exts)
+
+	prog := opts.Progress
+	if prog == nil {
+		prog = func(Progress) {}
+	}
+
 	var outAbs string
 	var rep *Report
 	if opts.InPlace {
 		// 先完整备份源工程，备份失败则不修改源工程。
+		prog(Progress{Stage: StageBackup})
 		backupDir, berr := backupSource(srcAbs, time.Now())
 		if berr != nil {
 			return nil, fmt.Errorf("备份原工程失败: %w", berr)
@@ -124,24 +141,22 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 		rep = &Report{SrcDir: srcAbs, OutDir: outAbs, Target: target, StartedAt: time.Now()}
 	}
 
-	skips := opts.SkipDirNames
-	if len(skips) == 0 {
-		skips = DefaultSkipDirs
-	}
-	exts := opts.TextExts
-	if len(exts) == 0 {
-		exts = DefaultTextExts
-	}
-	skipSet := dirSet(skips)
-	whiteSet := extSet(exts)
-
 	if progress == nil {
 		progress = func(FileResult) {}
 	}
 
+	// 预扫描统计转换阶段条目总数，用于进度条显示。
+	total := countConvertItems(srcAbs, whiteSet, skipSet, opts.InPlace)
+	done := 0
+	prog(Progress{Stage: StageConvert, Done: 0, Total: total})
 	emit := func(res FileResult) {
 		rep.Results = append(rep.Results, res)
 		progress(res)
+		done++
+		if done > total {
+			total = done
+		}
+		prog(Progress{Stage: StageConvert, Done: done, Total: total})
 	}
 
 	err = filepath.WalkDir(srcAbs, func(path string, d fs.DirEntry, err error) error {
@@ -189,6 +204,9 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 		if opts.InPlace {
 			targetDir = srcAbs
 		}
+		fmtTotal := clangfmt.CountFiles(targetDir, opts.FormatExts, skips)
+		fmtDone := 0
+		prog(Progress{Stage: StageFormat, Done: 0, Total: fmtTotal})
 		fres, ferr := clangfmt.Format(clangfmt.Options{
 			Dir:        targetDir,
 			StyleDir:   srcAbs,
@@ -197,7 +215,16 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 			Exts:       opts.FormatExts,
 			SkipDirs:   skips,
 			Cancel:     opts.Cancel,
-		}, opts.FormatProgress)
+		}, func(res clangfmt.FileResult) {
+			if opts.FormatProgress != nil {
+				opts.FormatProgress(res)
+			}
+			fmtDone++
+			if fmtDone > fmtTotal {
+				fmtTotal = fmtDone
+			}
+			prog(Progress{Stage: StageFormat, Done: fmtDone, Total: fmtTotal})
+		})
 		if ferr != nil {
 			return nil, fmt.Errorf("格式化失败: %w", ferr)
 		}

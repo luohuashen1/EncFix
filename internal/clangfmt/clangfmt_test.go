@@ -265,3 +265,21 @@ func TestFormatDirInvalidExe(t *testing.T) {
 		t.Fatal("无效 clang-format 路径应返回错误")
 	}
 }
+
+func TestCountFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a.c"), []byte("int a;\n"))
+	writeFile(t, filepath.Join(dir, "b.txt"), []byte("x\n"))
+	writeFile(t, filepath.Join(dir, "sub", "c.cpp"), []byte("int c;\n"))
+	writeFile(t, filepath.Join(dir, "bin", "d.c"), []byte("int d;\n"))
+
+	if got := CountFiles(dir, nil, nil); got != 3 {
+		t.Fatalf("默认扩展名且不跳过目录: CountFiles = %d, want 3", got)
+	}
+	if got := CountFiles(dir, []string{".txt"}, []string{"bin"}); got != 1 {
+		t.Fatalf("自定义扩展名 .txt 且跳过 bin: CountFiles = %d, want 1", got)
+	}
+	if got := CountFiles(dir, nil, []string{"bin"}); got != 2 {
+		t.Fatalf("默认扩展名且跳过 bin: CountFiles = %d, want 2", got)
+	}
+}

@@ -28,6 +28,8 @@ type app struct {
 	fmtExtEdit   *walk.TextEdit
 	logEdit      *walk.TextEdit
 	status       *walk.Label
+	progressBar  *walk.ProgressBar
+	progressPct  *walk.Label
 	startBtn     *walk.PushButton
 	formatBtn    *walk.PushButton
 	stopBtn      *walk.PushButton
@@ -55,7 +57,7 @@ func (a *app) build() error {
 	if err := (MainWindow{
 		AssignTo: &a.mw,
 		Title:    "编码统一工具",
-		MinSize:  Size{Width: 760, Height: 800},
+		MinSize:  Size{Width: 760, Height: 840},
 		Layout:   VBox{MarginsZero: false},
 		Children: []Widget{
 			GroupBox{
@@ -125,6 +127,14 @@ func (a *app) build() error {
 					PushButton{AssignTo: &a.stopBtn, Text: "停止", Enabled: false, OnClicked: a.stop},
 					PushButton{AssignTo: &a.exportBtn, Text: "导出报告", Enabled: false, OnClicked: a.export},
 					Label{AssignTo: &a.status, Text: "就绪"},
+				},
+			},
+			Composite{
+				Layout: HBox{},
+				Children: []Widget{
+					Label{Text: "进度:"},
+					ProgressBar{AssignTo: &a.progressBar},
+					Label{AssignTo: &a.progressPct, Text: "0%"},
 				},
 			},
 			Label{Text: "处理日志（每文件一行）："},
@@ -235,6 +245,7 @@ func (a *app) start() {
 	if a.formatChk.Checked() {
 		a.log("转换完成后将按 .clang-format 格式化目标文件")
 	}
+	a.resetProgress()
 	a.status.SetText("正在处理…")
 
 	opts := engine.Options{
@@ -251,6 +262,7 @@ func (a *app) start() {
 		FormatProgress: func(res clangfmt.FileResult) {
 			a.appendLog(formatResultLine(res))
 		},
+		Progress: a.updateProgress,
 	}
 	go func() {
 		rep, err := engine.Run(opts, func(res engine.FileResult) {
@@ -269,6 +281,7 @@ func (a *app) start() {
 			a.stopBtn.SetEnabled(false)
 			if err != nil {
 				a.status.SetText("出错")
+				a.failProgress()
 				a.log("错误: " + err.Error())
 				walk.MsgBox(a.mw, "错误", err.Error(), walk.MsgBoxIconError)
 				return
@@ -281,6 +294,7 @@ func (a *app) start() {
 				state = "已停止（输出不完整）"
 			}
 			a.status.SetText(state)
+			a.finishProgress(rep.Cancelled)
 			if rep.InPlace {
 				a.log(fmt.Sprintf("%s。原地转换（已备份原工程），备份目录: %s", state, rep.BackupDir))
 			} else {
@@ -329,6 +343,7 @@ func (a *app) formatOnly() {
 	a.stopBtn.SetEnabled(true)
 	a.logEdit.SetText("")
 	a.log("开始仅格式化: " + src + "（先自动备份原工程）")
+	a.resetProgress()
 	a.status.SetText("正在处理…")
 
 	opts := engine.FormatOptions{
@@ -337,6 +352,7 @@ func (a *app) formatOnly() {
 		FormatConfigFile: strings.TrimSpace(a.styleEdit.Text()),
 		FormatExts:       a.lines(a.fmtExtEdit.Text()),
 		Cancel:           a.stopCh,
+		Progress:         a.updateProgress,
 	}
 	go func() {
 		rep, err := engine.RunFormat(opts, func(res clangfmt.FileResult) {
@@ -348,6 +364,7 @@ func (a *app) formatOnly() {
 			a.stopBtn.SetEnabled(false)
 			if err != nil {
 				a.status.SetText("出错")
+				a.failProgress()
 				a.log("错误: " + err.Error())
 				walk.MsgBox(a.mw, "错误", err.Error(), walk.MsgBoxIconError)
 				return
@@ -360,6 +377,7 @@ func (a *app) formatOnly() {
 			}
 			ff, fu, fx := rep.Format.Counts()
 			a.status.SetText(state)
+			a.finishProgress(rep.Cancelled)
 			a.log(fmt.Sprintf("%s。仅格式化（已备份原工程），备份目录: %s", state, rep.BackupDir))
 			a.log(fmt.Sprintf("统计: 已格式化 %d | 无需格式化 %d | 格式化失败 %d（风格来源：%s）",
 				ff, fu, fx, rep.Format.StyleSource))
@@ -382,6 +400,54 @@ func (a *app) stop() {
 
 func (a *app) appendLog(line string) {
 	a.mw.Synchronize(func() { a.log(line) })
+}
+
+// resetProgress 在开始新任务前把进度条复位为 0%。
+func (a *app) resetProgress() {
+	_ = a.progressBar.SetMarqueeMode(false)
+	a.progressBar.SetRange(0, 100)
+	a.progressBar.SetValue(0)
+	a.progressPct.SetText("0%")
+}
+
+// updateProgress 接收引擎上报的阶段进度并在界面线程刷新进度条。
+// Total<=0 表示不确定进度（如备份阶段），使用滚动进度条。
+func (a *app) updateProgress(p engine.Progress) {
+	a.mw.Synchronize(func() {
+		if p.Total <= 0 {
+			_ = a.progressBar.SetMarqueeMode(true)
+			a.progressPct.SetText("处理中")
+			a.status.SetText(p.Stage + "中…")
+			return
+		}
+		_ = a.progressBar.SetMarqueeMode(false)
+		a.progressBar.SetRange(0, p.Total)
+		a.progressBar.SetValue(p.Done)
+		pct := p.Done * 100 / p.Total
+		if pct > 100 {
+			pct = 100
+		}
+		a.progressPct.SetText(fmt.Sprintf("%d%%", pct))
+		a.status.SetText(fmt.Sprintf("%s中 %d/%d（%d%%）", p.Stage, p.Done, p.Total, pct))
+	})
+}
+
+// finishProgress 在任务结束时停止滚动并显示 100% 或「已停止」。
+func (a *app) finishProgress(cancelled bool) {
+	_ = a.progressBar.SetMarqueeMode(false)
+	if cancelled {
+		a.progressPct.SetText("已停止")
+		return
+	}
+	a.progressBar.SetRange(0, 100)
+	a.progressBar.SetValue(100)
+	a.progressPct.SetText("100%")
+}
+
+// failProgress 在任务出错时停止滚动并标记出错。
+func (a *app) failProgress() {
+	_ = a.progressBar.SetMarqueeMode(false)
+	a.progressPct.SetText("出错")
 }
 
 func (a *app) log(line string) {

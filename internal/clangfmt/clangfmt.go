@@ -94,6 +94,68 @@ func cancelled(c <-chan struct{}) bool {
 	}
 }
 
+// normalizeExts 规范化格式化扩展名集合；空列表使用默认扩展名。
+func normalizeExts(exts []string) map[string]bool {
+	if len(exts) == 0 {
+		exts = DefaultExts
+	}
+	m := make(map[string]bool, len(exts))
+	for _, e := range exts {
+		e = strings.ToLower(strings.TrimSpace(e))
+		if e == "" {
+			continue
+		}
+		if !strings.HasPrefix(e, ".") {
+			e = "." + e
+		}
+		m[e] = true
+	}
+	return m
+}
+
+// normalizeSkipDirs 规范化跳过目录名集合（不区分大小写）。
+func normalizeSkipDirs(dirs []string) map[string]bool {
+	m := make(map[string]bool, len(dirs))
+	for _, s := range dirs {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s != "" {
+			m[s] = true
+		}
+	}
+	return m
+}
+
+// CountFiles 预扫描 dir，统计按给定扩展名与跳过目录将被格式化的文件数，
+// 用于进度条等进度显示；不会修改任何文件。
+func CountFiles(dir string, exts, skipDirs []string) int {
+	dir = filepath.Clean(dir)
+	extSet := normalizeExts(exts)
+	skipSet := normalizeSkipDirs(skipDirs)
+	total := 0
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path == dir {
+				return nil
+			}
+			if skipSet[strings.ToLower(d.Name())] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if extSet[strings.ToLower(filepath.Ext(path))] {
+			total++
+		}
+		return nil
+	})
+	return total
+}
+
 // Format 对 opts.Dir 下匹配扩展名的文件按 .clang-format 原地格式化。
 // 单个文件格式化失败会记为「格式化失败」并保持原文件不动，不中断其余文件。
 func Format(opts Options, progress func(FileResult)) (*Result, error) {
@@ -197,28 +259,8 @@ func Format(opts Options, progress func(FileResult)) (*Result, error) {
 		}
 	}
 
-	exts := opts.Exts
-	if len(exts) == 0 {
-		exts = DefaultExts
-	}
-	extSet := make(map[string]bool, len(exts))
-	for _, e := range exts {
-		e = strings.ToLower(strings.TrimSpace(e))
-		if e == "" {
-			continue
-		}
-		if !strings.HasPrefix(e, ".") {
-			e = "." + e
-		}
-		extSet[e] = true
-	}
-	skipSet := make(map[string]bool, len(opts.SkipDirs))
-	for _, s := range opts.SkipDirs {
-		s = strings.ToLower(strings.TrimSpace(s))
-		if s != "" {
-			skipSet[s] = true
-		}
-	}
+	extSet := normalizeExts(opts.Exts)
+	skipSet := normalizeSkipDirs(opts.SkipDirs)
 
 	res := &Result{
 		Dir:         dirAbs,

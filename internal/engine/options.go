@@ -25,6 +25,8 @@ type Options struct {
 	FormatExts       []string // 格式化扩展名白名单（空=clangfmt.DefaultExts）
 	// FormatProgress 可选：格式化阶段的实时进度回调。
 	FormatProgress func(clangfmt.FileResult)
+	// Progress 可选：整体进度回调（备份/转换/格式化阶段的总量与已完成数）。
+	Progress func(Progress)
 }
 
 // DefaultSkipDirs 默认跳过的目录名（整棵子树不复制）。

@@ -148,7 +148,7 @@ func WriteReport(w io.Writer, r *Report) error {
 		section = append(section,
 			"## 格式化",
 			"",
-			"- **风格来源：** " + string(r.Format.StyleSource),
+			"- **风格来源：** "+string(r.Format.StyleSource),
 		)
 		if r.Format.StyleFile != "" {
 			section = append(section, "- **配置文件：** `"+r.Format.StyleFile+"`")

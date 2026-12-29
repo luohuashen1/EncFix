@@ -800,3 +800,158 @@ func TestWriteReportFormatOnly(t *testing.T) {
 		}
 	}
 }
+
+// 输出模式：转换阶段应先上报总量，再逐条递增直至 Done==Total==结果数。
+func TestRunReportsConvertProgress(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	writeTree(t, src, map[string][]byte{
+		"a.c":        []byte("int x;\n"),
+		"b.txt":      []byte("hello\n"),
+		"sub/c.h":    []byte("int y;\n"),
+		"bin/skip.c": []byte("skipped\n"),
+	})
+	var events []Progress
+	rep, err := Run(Options{
+		SrcDir: src, DesiredOutDir: filepath.Join(root, "out"), Target: encodingx.UTF8,
+		Progress: func(p Progress) { events = append(events, p) },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) == 0 {
+		t.Fatal("未收到任何进度事件")
+	}
+	if events[0].Stage != StageConvert || events[0].Done != 0 || events[0].Total != 4 {
+		t.Fatalf("首个进度事件 = %+v, want 转换 0/4", events[0])
+	}
+	last := events[len(events)-1]
+	if last.Stage != StageConvert || last.Total != len(rep.Results) || last.Done != last.Total || last.Total != 4 {
+		t.Fatalf("末个进度事件 = %+v, results=%d", last, len(rep.Results))
+	}
+	prev := 0
+	for _, ev := range events {
+		if ev.Stage != StageConvert || ev.Total != 4 {
+			t.Fatalf("意外进度事件 %+v", ev)
+		}
+		if ev.Done < prev || ev.Done > ev.Total {
+			t.Fatalf("进度非递增或越界: prev=%d ev=%+v", prev, ev)
+		}
+		prev = ev.Done
+	}
+}
+
+// 原地模式：先备份（不确定进度），再转换；原地只统计白名单扩展名文件与跳过目录。
+func TestRunInPlaceReportsBackupAndConvertProgress(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	writeTree(t, src, map[string][]byte{
+		"a.c":     []byte("int main(){return 0;}\n"),
+		"b.txt":   []byte("hello\n"),
+		"c.bin":   []byte{0, 1, 2},
+		"sub/d.h": []byte("int y;\n"),
+		"bin/e.c": []byte("int z;\n"),
+	})
+	var events []Progress
+	rep, err := Run(Options{
+		SrcDir: src, Target: encodingx.UTF8, InPlace: true,
+		Progress: func(p Progress) { events = append(events, p) },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if events[0].Stage != StageBackup || events[0].Total != 0 {
+		t.Fatalf("首个事件应为不确定备份进度，got %+v", events[0])
+	}
+	var conv []Progress
+	for _, ev := range events {
+		if ev.Stage == StageConvert {
+			conv = append(conv, ev)
+		}
+	}
+	if len(conv) == 0 {
+		t.Fatal("未收到转换进度事件")
+	}
+	last := conv[len(conv)-1]
+	if last.Total != 4 || last.Done != last.Total || last.Total != len(rep.Results) {
+		t.Fatalf("末个转换事件 = %+v, results=%d", last, len(rep.Results))
+	}
+}
+
+// 转换+格式化：格式化阶段单独上报 0..Total，Total 等于格式化结果数。
+func TestRunWithFormatReportsFormatProgress(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	writeTree(t, src, map[string][]byte{
+		"a.c":   []byte("int main(){return 0;}\n"),
+		"b.txt": []byte("hello\n"),
+	})
+	var events []Progress
+	rep, err := Run(Options{
+		SrcDir: src, DesiredOutDir: filepath.Join(root, "out"), Target: encodingx.UTF8,
+		Format:   true,
+		Progress: func(p Progress) { events = append(events, p) },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Format == nil {
+		t.Fatal("rep.Format 为空")
+	}
+	var fmtEvents []Progress
+	for _, ev := range events {
+		if ev.Stage == StageFormat {
+			fmtEvents = append(fmtEvents, ev)
+		}
+	}
+	if len(fmtEvents) == 0 {
+		t.Fatal("未收到格式化进度事件")
+	}
+	if fmtEvents[0].Done != 0 || fmtEvents[0].Total != 1 {
+		t.Fatalf("首个格式化事件 = %+v, want 0/1", fmtEvents[0])
+	}
+	last := fmtEvents[len(fmtEvents)-1]
+	if last.Total != 1 || last.Done != last.Total || last.Total != len(rep.Format.Results) {
+		t.Fatalf("末个格式化事件 = %+v, results=%d", last, len(rep.Format.Results))
+	}
+}
+
+// 仅格式化：备份先上报不确定进度，随后格式化阶段上报 0..Total。
+func TestRunFormatReportsProgress(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "proj")
+	writeTree(t, src, map[string][]byte{
+		"a.c":   []byte("int main(){return 0;}\n"),
+		"b.c":   []byte("int f(){return 1;}\n"),
+		"c.txt": []byte("not formatted\n"),
+	})
+	var events []Progress
+	rep, err := RunFormat(FormatOptions{
+		SrcDir:   src,
+		Progress: func(p Progress) { events = append(events, p) },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Format == nil {
+		t.Fatal("rep.Format 为空")
+	}
+	if events[0].Stage != StageBackup || events[0].Total != 0 {
+		t.Fatalf("首个事件应为不确定备份进度，got %+v", events[0])
+	}
+	var fmtEvents []Progress
+	for _, ev := range events {
+		if ev.Stage == StageFormat {
+			fmtEvents = append(fmtEvents, ev)
+		}
+	}
+	if len(fmtEvents) == 0 {
+		t.Fatal("未收到格式化进度事件")
+	}
+	if fmtEvents[0].Done != 0 || fmtEvents[0].Total != 2 {
+		t.Fatalf("首个格式化事件 = %+v, want 0/2", fmtEvents[0])
+	}
+	last := fmtEvents[len(fmtEvents)-1]
+	if last.Total != 2 || last.Done != last.Total || last.Total != len(rep.Format.Results) {
+		t.Fatalf("末个格式化事件 = %+v, results=%d", last, len(rep.Format.Results))
+	}
+}
