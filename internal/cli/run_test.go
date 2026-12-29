@@ -190,3 +190,92 @@ func TestRunConvertInPlaceOutConflict(t *testing.T) {
 		t.Fatalf("inplace + out want 2, got %d", code)
 	}
 }
+
+func TestRunConvertWithFormat(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	out := filepath.Join(root, "out")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.c"), gbkBytes("int main(){return 0;}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"convert", "-src", src, "-out", out, "-format"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr.String())
+	}
+	got, err := os.ReadFile(filepath.Join(out, "a.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "int main()\n{\n    return 0;\n}\n" {
+		t.Fatalf("out/a.c = %q", got)
+	}
+	if !strings.Contains(stdout.String(), "格式化") {
+		t.Fatalf("stdout 缺少格式化统计:\n%s", stdout.String())
+	}
+}
+
+func TestRunFormatSubcommand(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.c"), []byte("int main(){return 0;}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reportDir := filepath.Join(root, "reports")
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"format", "-src", src, "-report", reportDir}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr.String())
+	}
+	got, _ := os.ReadFile(filepath.Join(src, "a.c"))
+	if string(got) != "int main()\n{\n    return 0;\n}\n" {
+		t.Fatalf("src/a.c = %q", got)
+	}
+	if !strings.Contains(stdout.String(), "备份目录") || !strings.Contains(stdout.String(), "已格式化") {
+		t.Fatalf("stdout 缺少备份目录/统计:\n%s", stdout.String())
+	}
+	// 备份目录存在于源工程同级
+	entries, _ := os.ReadDir(root)
+	found := false
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), "proj_backup_") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("未生成备份目录")
+	}
+	// 报告已写出且为格式化报告
+	entries, _ = os.ReadDir(reportDir)
+	found = false
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) == ".md" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("未生成报告文件")
+	}
+}
+
+func TestRunFormatUsageErrors(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"format"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("format without -src want 2, got %d", code)
+	}
+}
+
+func TestRunFormatConfigMissing(t *testing.T) {
+	src := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"format", "-src", src, "-format-config", filepath.Join(t.TempDir(), "nope.clang-format")}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("missing format config want 1, got %d", code)
+	}
+}

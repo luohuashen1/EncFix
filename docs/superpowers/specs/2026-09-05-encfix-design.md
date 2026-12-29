@@ -1,7 +1,7 @@
 # EncFix 设计文档（工程编码统一工具）
 
 - 日期：2026-09-05
-- 状态：已与用户确认设计要点，待用户审阅本文档后进入实施
+- 状态：已实施（含原地转换、报告自动命名、clang-format 格式化等迭代）
 - 技术栈：Go（Windows amd64），lxn/walk 原生 WinGUI + CLI 双模式，单文件 exe
 
 ## 1. 背景与目标
@@ -50,6 +50,16 @@
 - **中途停止**：不回滚已改文件，但备份完整可回退。
 - **报告**：记录「模式：原地转换（已备份原工程）」与「备份目录」路径（不出现「实际输出目录」行）。
 
+### 格式化（clang-format，可选）
+
+- **内嵌程序**：将 clang-format（19.1.5，已验证仅依赖系统 DLL）与默认风格文件用 `go:embed` 打包进 exe，运行时解包到临时目录执行并清理；也支持命令行 `-format-exe` 指定外部程序覆盖。
+- **风格来源优先级**：用户指定配置文件（GUI 浏览 / `-format-config`）> 源工程目录下 `.clang-format` 或 `_clang-format` > 内置默认风格（随 exe 嵌入，源文件为仓库中的 `internal/clangfmt/default.clang-format`）。报告记录风格来源（用户指定/工程目录/内置默认）与配置文件路径。
+- **默认格式化扩展名**：`.c .h .cc .cpp .cxx .hpp .hxx .cu .cuh .m .mm .java .js .ts .cs .proto`；GUI/命令行可覆盖（`-format-ext` 覆盖默认列表，界面每行一项）。
+- **转换流程中的格式化**：`convert -format` 或 GUI 复选框。顺序固定为**先编码转换、再格式化**；输出目录模式下格式化的目标是输出目录，原地转换模式下是源工程（已有备份）。转换被取消或失败时不执行格式化。格式化沿用转换的跳过目录列表。
+- **独立「仅格式化」**：GUI「仅格式化」按钮或 CLI `format` 子命令。先完整备份源工程到同级 `<工程名>_backup_<年月日>_<时分秒>`（与原地转换相同的备份逻辑），再原地格式化源工程；不改变文件编码（GBK 文件保持 GBK 字节）。备份失败则中止且不修改源工程。
+- **改写与失败策略**：仅当 clang-format 输出与原文不同时以「临时文件 + 原子改名」替换（保留权限）；单个文件失败记「格式化失败」并保留原文件，其余文件继续；配置缺失/无效等整体性错误使操作报错（原地模式可用备份恢复）。
+- **取消**：格式化支持取消，取消后不再处理后续文件（已改文件不回滚，备份可恢复）。
+
 ## 4. 编码探测算法（确定性规则）
 
 对每个白名单扩展名的文件，按顺序判定：
@@ -88,45 +98,62 @@ UTF-16 无 BOM 的文件不做猜测，按未知处理（避免误伤二进制�
 
 报告保存只需指定一个**输出目录**，文件名自动生成为 `<工程目录名>_<YYYYMMDD>_<HHMMSS>.md`；同名文件已存在时自动追加 `_1`、`_2`… 后缀，绝不覆盖既有文件。GUI 通过「导出报告」选择目录；CLI 通过 `-report` 参数指定目录（不存在则自动创建）。
 
+若执行了格式化，报告追加「格式化」章节：风格来源/配置文件、统计（已格式化 / 无需格式化 / 格式化失败）与逐文件结果表（状态、文件、说明）。仅格式化模式的报告标题为「EncFix 格式化报告」，并记录「模式：仅格式化（已备份原工程）」与「备份目录」。
+
 ## 6. 软件结构（单 exe，分层）
 
 ```
 encfix/
-  cmd/encfix/         入口：无参数 → GUI；子命令 → CLI
-  internal/engine/    目录遍历、编码探测调度、转换、输出目录镜像（纯逻辑，可单测）
+  cmd/encfix/         入口：无参数 → GUI；子命令 → CLI；manifest 资源
+  internal/engine/    目录遍历、编码探测调度、转换、输出目录镜像、备份、报告（纯逻辑，可单测）
   internal/encodingx/ BOM/UTF-8/GBK 探测与回环校验
-  internal/gui/       lxn/walk 界面：路径选择、规则编辑、进度列表、报告导出
+  internal/clangfmt/  clang-format 格式化（内嵌 clang-format.exe 与默认 .clang-format）
+  internal/fileutil/  原子替换文件
+  internal/gui/       lxn/walk 界面：路径选择、规则编辑、格式化选项、进度列表、报告导出
   internal/cli/       flags 解析与文本输出
 ```
 
 - 模块边界：
   - `encodingx`：字节流 ↔ 编码判定，无文件系统依赖，纯函数可单测。
-  - `engine`：遍历源目录 → 对每个文件调用 `encodingx` 判定 → 按策略转换/复制 → 写输出目录；产出逐文件结果与统计。不依赖 GUI。
+  - `engine`：遍历源目录 → 对每个文件调用 `encodingx` 判定 → 按策略转换/复制 → 写输出目录；可选调用 `clangfmt` 格式化；产出逐文件结果与统计。不依赖 GUI。
+  - `clangfmt`：解包并调用内嵌/外部 clang-format，解析风格来源，逐文件原子替换。
   - `gui` / `cli`：均为 `engine` 的薄壳，负责参数收集与结果展示。
 
 ### CLI 用法示例
 
 ```
-encfix convert -src D:\proj -out D:\proj_utf8 -target utf-8 -report out.txt
+encfix convert -src D:\proj -out D:\proj_utf8 -target utf-8 -report D:\reports
 encfix convert -src D:\proj -out D:\proj_utf8 -target gbk
 encfix convert -src D:\proj -out D:\proj_utf8 -target utf-8 -add-ext .vue -skip-dirs extra
+encfix convert -src D:\proj -inplace -target utf-8 -format
+encfix convert -src D:\proj -inplace -target utf-8 -format -format-config D:\style\.clang-format
+encfix format -src D:\proj -report D:\reports
 ```
 
 参数：
 - `-src` 源工程目录（必填）
-- `-out` 期望输出路径（必填；按第 3 节冲突策略解析出实际输出路径）
+- `-out` 期望输出路径（可选；省略时默认输出到源工程同级 `<工程名>_<目标编码名>`；按第 3 节冲突策略解析；与 `-inplace` 互斥）
+- `-inplace` 原地转换：先完整备份再改写需要转换的文件（与 `-out` 互斥）
 - `-target` 目标编码：`utf-8`（默认）、`gbk`、`gb2312`
-- `-report <path>` 可选，写入报告文件
+- `-report <dir>` 可选，报告输出目录；文件名自动生成 `<工程目录名>_<YYYYMMDD>_<HHMMSS>.md`
 - `-add-ext <ext,...>` 可选，追加白名单扩展名
 - `-skip-dirs <name,...>` 可选，追加跳过目录名
+- `-format`（convert）可选，转换完成后按 `.clang-format` 格式化
+- `-format-config <path>` 可选，指定格式化配置文件（convert/format）
+- `-format-exe <path>` 可选，指定外部 clang-format 程序（convert/format）
+- `-format-ext <ext,...>` 可选，覆盖默认格式化扩展名（convert/format）
+
+`format` 子命令（仅格式化，先完整备份再原地格式化）参数：`-src`（必填）、`-format-config`、`-format-exe`、`-format-ext`、`-skip-dirs`、`-report`。
 
 ### GUI 流程
 
 1. 选择源工程目录、期望输出目录
 2. 选择目标编码（下拉，默认 UTF-8 无 BOM）
 3. 规则面板：默认跳过目录列表（可增删）、扩展名白名单（可增删）、「重置默认」
-4. 点击「开始转换」：实时进度列表（每文件一行：状态 + 分类），可中途停止
-5. 结束显示汇总统计；「导出报告」保存 UTF-8 文本报告
+4. 格式化面板：复选框「按 .clang-format 格式化工程文件」、配置文件（可留空，可浏览选择）、格式化扩展名（每行一项，可重置默认）
+5. 点击「开始转换」：实时进度列表（每文件一行：状态 + 分类），可中途停止；勾选格式化时转换完成后继续格式化
+6. 点击「仅格式化」：先完整备份原工程，再原地格式化（不改变编码），显示备份目录与统计
+7. 结束显示汇总统计；「导出报告」保存 UTF-8 文本报告
 
 ## 7. 错误处理
 
@@ -144,8 +171,11 @@ encfix convert -src D:\proj -out D:\proj_utf8 -target utf-8 -add-ext .vue -skip-
   - 目标 GBK 遇 emoji → 判定为「无法转换」
 - **单元测试（engine）**：临时夹具目录（混合编码文件、非文本文件、应跳过的目录）→ 运行转换 → 断言输出目录结构、文件字节、报告分类与统计正确；断言源目录未被改动。
 - **输出冲突测试**：目标路径存在非空 → 断言实际输出到 `T_1` 等且不覆盖既有内容。
-- **GUI 手工验证**：路径选择对话框、进度刷新、停止、报告导出。
-- **CLI 冒烟测试**：真实目录跑通 convert，检查退出码与报告。
+- **备份/原地/报告测试（engine）**：备份目录命名与冲突、原地转换只改需要转换的文件、报告目录自动命名与 Markdown 内容。
+- **格式化测试（clangfmt）**：内嵌默认风格、工程配置、用户配置覆盖、跳过目录/扩展名、自定义扩展名、无需格式化、GBK 字节保留、失败保留原文件、取消、中文路径、无效目录/无效 exe。
+- **格式化集成测试（engine/cli）**：转换后格式化（输出目录/原地/工程配置/用户配置）、配置缺失报错、取消时不格式化、仅格式化先备份、格式化报告内容与 `format` 子命令。
+- **GUI 手工验证**：路径选择对话框、进度刷新、停止、报告导出、格式化分组与「仅格式化」按钮。
+- **CLI 冒烟测试**：真实目录跑通 convert 与 format，检查退出码与报告。
 
 ## 9. 命名与交付物
 
@@ -157,4 +187,6 @@ encfix convert -src D:\proj -out D:\proj_utf8 -target utf-8 -add-ext .vue -skip-
 
 - 本机无 Go 工具链：通过 winget 安装或下载便携版 Go（zip 解压到工具目录，无需管理员权限）。
 - 依赖：`github.com/lxn/walk`（GUI）、`golang.org/x/text`（GBK 编解码表）。
-- 构建：`go build -trimpath -ldflags "-s -w -H=windowsgui" -o EncFix.exe ./cmd/encfix`（GUI 模式隐藏控制台窗口）。
+- 内嵌资源：`internal/clangfmt/clang-format.exe`（clang-format 19.1.5）与 `internal/clangfmt/default.clang-format`（内置默认风格），通过 `go:embed` 打包进 exe。
+- Windows manifest：`cmd/encfix/app.manifest` 声明 Common-Controls v6.0.0.0（避免 Win11 上 `TTM_ADDTOOL failed`）、PerMonitorV2 DPI 与 asInvoker，预编译为 `cmd/encfix/rsrc.syso` 自动链接。
+- 构建：`go build -trimpath -ldflags "-s -w -H=windowsgui" -o EncFix.exe ./cmd/encfix`（GUI 模式隐藏控制台窗口；产物约 9.4 MB，含内嵌 clang-format）。

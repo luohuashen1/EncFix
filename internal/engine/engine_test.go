@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"encfix/internal/clangfmt"
 	"encfix/internal/encodingx"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -556,5 +557,246 @@ func TestWriteReportInPlace(t *testing.T) {
 	}
 	if strings.Contains(s, "实际输出目录") {
 		t.Fatalf("原地报告不应含 实际输出目录:\n%s", s)
+	}
+}
+
+func TestRunConvertWithFormat(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	out := filepath.Join(root, "out")
+	writeTree(t, src, map[string][]byte{
+		"a.c":  gbkBytes("int main(){if(1){return 0;}} // 你好\n"),
+		"b.py": []byte("print('hi')\n"),
+	})
+	origA, _ := os.ReadFile(filepath.Join(src, "a.c"))
+
+	rep, err := Run(Options{SrcDir: src, DesiredOutDir: out, Target: encodingx.UTF8, Format: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Format == nil {
+		t.Fatal("rep.Format 为空")
+	}
+	if rep.Format.StyleSource != clangfmt.StyleSourceBuiltin {
+		t.Fatalf("StyleSource = %q, want %q", rep.Format.StyleSource, clangfmt.StyleSourceBuiltin)
+	}
+	if rep.Format.Dir != rep.OutDir {
+		t.Fatalf("Format.Dir = %q, want %q", rep.Format.Dir, rep.OutDir)
+	}
+	gotOut, _ := os.ReadFile(filepath.Join(out, "a.c"))
+	wantOut := "int main()\n{\n    if (1)\n    {\n        return 0;\n    }\n} // 你好\n"
+	if string(gotOut) != wantOut {
+		t.Fatalf("out/a.c = %q, want %q", gotOut, wantOut)
+	}
+	// 源文件保持原样
+	gotSrc, _ := os.ReadFile(filepath.Join(src, "a.c"))
+	if !bytes.Equal(gotSrc, origA) {
+		t.Fatal("输出目录模式下格式化不应改动源文件")
+	}
+	// b.py 不参与格式化
+	gotPy, _ := os.ReadFile(filepath.Join(out, "b.py"))
+	if string(gotPy) != "print('hi')\n" {
+		t.Fatalf("b.py 被意外改动: %q", gotPy)
+	}
+	// 格式化结果里仅 a.c
+	if len(rep.Format.Results) != 1 || rep.Format.Results[0].RelPath != "a.c" || rep.Format.Results[0].Status != clangfmt.StatusFormatted {
+		t.Fatalf("Format.Results = %+v", rep.Format.Results)
+	}
+}
+
+func TestRunInPlaceWithFormat(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	writeTree(t, src, map[string][]byte{"a.c": gbkBytes("int main(){if(1){return 0;}} // 你好\n")})
+	origGBK, _ := os.ReadFile(filepath.Join(src, "a.c"))
+
+	rep, err := Run(Options{SrcDir: src, InPlace: true, Target: encodingx.UTF8, Format: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(src, "a.c"))
+	want := "int main()\n{\n    if (1)\n    {\n        return 0;\n    }\n} // 你好\n"
+	if string(got) != want {
+		t.Fatalf("src/a.c = %q, want %q", got, want)
+	}
+	if rep.BackupDir == "" {
+		t.Fatal("原地+格式化应有备份目录")
+	}
+	bk, _ := os.ReadFile(filepath.Join(rep.BackupDir, "a.c"))
+	if !bytes.Equal(bk, origGBK) {
+		t.Fatalf("备份应为转换前的原始 GBK 字节: % x", bk)
+	}
+	if rep.Format == nil || len(rep.Format.Results) != 1 {
+		t.Fatalf("rep.Format = %+v", rep.Format)
+	}
+}
+
+func TestRunWithFormatProjectConfig(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	out := filepath.Join(root, "out")
+	writeTree(t, src, map[string][]byte{
+		".clang-format": []byte("BasedOnStyle: LLVM\nIndentWidth: 8\n"),
+		"a.c":           []byte("int main() {\nif (1) {\nreturn 0;\n}\n}\n"),
+	})
+	rep, err := Run(Options{SrcDir: src, DesiredOutDir: out, Target: encodingx.UTF8, Format: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Format.StyleSource != clangfmt.StyleSourceProject {
+		t.Fatalf("StyleSource = %q, want %q", rep.Format.StyleSource, clangfmt.StyleSourceProject)
+	}
+	got, _ := os.ReadFile(filepath.Join(out, "a.c"))
+	want := "int main() {\n        if (1) {\n                return 0;\n        }\n}\n"
+	if string(got) != want {
+		t.Fatalf("out/a.c = %q, want %q", got, want)
+	}
+}
+
+func TestRunWithFormatUserConfig(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	out := filepath.Join(root, "out")
+	cfgDir := t.TempDir()
+	cfg := filepath.Join(cfgDir, "my.clang-format")
+	writeTree(t, cfgDir, map[string][]byte{"my.clang-format": []byte("BasedOnStyle: LLVM\nIndentWidth: 2\n")})
+	writeTree(t, src, map[string][]byte{"a.c": []byte("int main() {\nif (1) {\nreturn 0;\n}\n}\n")})
+
+	rep, err := Run(Options{
+		SrcDir: src, DesiredOutDir: out, Target: encodingx.UTF8,
+		Format: true, FormatConfigFile: cfg,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Format.StyleSource != clangfmt.StyleSourceUser {
+		t.Fatalf("StyleSource = %q, want %q", rep.Format.StyleSource, clangfmt.StyleSourceUser)
+	}
+	if rep.Format.StyleFile != cfg {
+		t.Fatalf("StyleFile = %q, want %q", rep.Format.StyleFile, cfg)
+	}
+	got, _ := os.ReadFile(filepath.Join(out, "a.c"))
+	want := "int main() {\n  if (1) {\n    return 0;\n  }\n}\n"
+	if string(got) != want {
+		t.Fatalf("out/a.c = %q, want %q", got, want)
+	}
+}
+
+func TestRunWithFormatConfigMissing(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	out := filepath.Join(root, "out")
+	writeTree(t, src, map[string][]byte{"a.c": []byte("int main(){return 0;}\n")})
+	_, err := Run(Options{
+		SrcDir: src, DesiredOutDir: out, Target: encodingx.UTF8,
+		Format: true, FormatConfigFile: filepath.Join(root, "nope.clang-format"),
+	}, nil)
+	if err == nil {
+		t.Fatal("want error for missing format config")
+	}
+	if !strings.Contains(err.Error(), "格式化失败") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRunWithFormatSkippedWhenCancelled(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	out := filepath.Join(root, "out")
+	writeTree(t, src, map[string][]byte{"a.c": []byte("int main(){return 0;}\n")})
+	cancel := make(chan struct{})
+	close(cancel)
+
+	rep, err := Run(Options{SrcDir: src, DesiredOutDir: out, Target: encodingx.UTF8, Cancel: cancel, Format: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Cancelled {
+		t.Fatal("Cancelled 应为 true")
+	}
+	if rep.Format != nil {
+		t.Fatalf("取消时不应执行格式化: %+v", rep.Format)
+	}
+}
+
+func TestRunFormatOnly(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	orig := []byte("int main(){return 0;}\n")
+	writeTree(t, src, map[string][]byte{"a.c": orig})
+
+	rep, err := RunFormat(FormatOptions{SrcDir: src}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.FormatOnly {
+		t.Fatal("FormatOnly 应为 true")
+	}
+	if !rep.InPlace {
+		t.Fatal("InPlace 应为 true")
+	}
+	if rep.BackupDir == "" {
+		t.Fatal("备份目录为空")
+	}
+	if rep.Format == nil || len(rep.Format.Results) != 1 || rep.Format.Results[0].Status != clangfmt.StatusFormatted {
+		t.Fatalf("rep.Format = %+v", rep.Format)
+	}
+	got, _ := os.ReadFile(filepath.Join(src, "a.c"))
+	want := "int main()\n{\n    return 0;\n}\n"
+	if string(got) != want {
+		t.Fatalf("src/a.c = %q, want %q", got, want)
+	}
+	bk, _ := os.ReadFile(filepath.Join(rep.BackupDir, "a.c"))
+	if !bytes.Equal(bk, orig) {
+		t.Fatalf("备份应为格式化前字节: %q", bk)
+	}
+}
+
+func TestWriteReportWithFormat(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	out := filepath.Join(root, "out")
+	writeTree(t, src, map[string][]byte{"a.c": []byte("int main(){return 0;}\n")})
+	rep, err := Run(Options{SrcDir: src, DesiredOutDir: out, Target: encodingx.UTF8, Format: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := WriteReport(&buf, rep); err != nil {
+		t.Fatal(err)
+	}
+	s := buf.String()
+	if !strings.Contains(s, "\n\n## 格式化\n") {
+		t.Fatalf("格式化章节前应保留空行:\n%s", s)
+	}
+	for _, want := range []string{"## 格式化", "风格来源", "内置默认", "已格式化", "无需格式化", "格式化失败", "a.c"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("report missing %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestWriteReportFormatOnly(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	writeTree(t, src, map[string][]byte{"a.c": []byte("int main(){return 0;}\n")})
+	rep, err := RunFormat(FormatOptions{SrcDir: src}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := WriteReport(&buf, rep); err != nil {
+		t.Fatal(err)
+	}
+	s := buf.String()
+	for _, want := range []string{"格式化报告", "仅格式化", "备份目录", rep.BackupDir, "## 格式化"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("report missing %q:\n%s", want, s)
+		}
+	}
+	for _, notWant := range []string{"目标编码", "实际输出目录"} {
+		if strings.Contains(s, notWant) {
+			t.Fatalf("仅格式化报告不应含 %q:\n%s", notWant, s)
+		}
 	}
 }

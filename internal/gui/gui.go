@@ -9,6 +9,7 @@ import (
 	"github.com/lxn/walk"
 	. "github.com/lxn/walk/declarative"
 
+	"encfix/internal/clangfmt"
 	"encfix/internal/encodingx"
 	"encfix/internal/engine"
 )
@@ -22,9 +23,13 @@ type app struct {
 	targetBox    *walk.ComboBox
 	skipEdit     *walk.TextEdit
 	extEdit      *walk.TextEdit
+	formatChk    *walk.CheckBox
+	styleEdit    *walk.LineEdit
+	fmtExtEdit   *walk.TextEdit
 	logEdit      *walk.TextEdit
 	status       *walk.Label
 	startBtn     *walk.PushButton
+	formatBtn    *walk.PushButton
 	stopBtn      *walk.PushButton
 	exportBtn    *walk.PushButton
 
@@ -45,11 +50,12 @@ func (a *app) build() error {
 	targetItems := []string{"UTF-8（默认，无 BOM）", "GBK / GB2312"}
 	skipText := strings.Join(engine.DefaultSkipDirs, "\r\n")
 	extText := strings.Join(engine.DefaultTextExts, "\r\n")
+	fmtExtText := strings.Join(clangfmt.DefaultExts, "\r\n")
 
 	if err := (MainWindow{
 		AssignTo: &a.mw,
 		Title:    "编码统一工具",
-		MinSize:  Size{Width: 720, Height: 640},
+		MinSize:  Size{Width: 760, Height: 800},
 		Layout:   VBox{MarginsZero: false},
 		Children: []Widget{
 			GroupBox{
@@ -94,17 +100,35 @@ func (a *app) build() error {
 					PushButton{Text: "重置默认", OnClicked: func() { a.extEdit.SetText(extText) }},
 				},
 			},
+			GroupBox{
+				Title:  "格式化（按 .clang-format，可选）",
+				Layout: Grid{Columns: 3},
+				Children: []Widget{
+					CheckBox{
+						AssignTo:   &a.formatChk,
+						Text:       "转换后按 .clang-format 格式化（先转换编码，再格式化目标文件）",
+						ColumnSpan: 3,
+					},
+					Label{Text: "配置文件(.clang-format，留空=工程目录查找，否则内置默认):"},
+					LineEdit{AssignTo: &a.styleEdit},
+					PushButton{Text: "浏览…", OnClicked: a.browseStyle},
+					Label{Text: "格式化扩展名（每行一项）:"},
+					TextEdit{AssignTo: &a.fmtExtEdit, Text: fmtExtText, MinSize: Size{Width: 340, Height: 70}, VScroll: true},
+					PushButton{Text: "重置默认", OnClicked: func() { a.fmtExtEdit.SetText(fmtExtText) }},
+				},
+			},
 			Composite{
 				Layout: HBox{},
 				Children: []Widget{
 					PushButton{AssignTo: &a.startBtn, Text: "开始转换", OnClicked: a.start},
+					PushButton{AssignTo: &a.formatBtn, Text: "仅格式化", OnClicked: a.formatOnly},
 					PushButton{AssignTo: &a.stopBtn, Text: "停止", Enabled: false, OnClicked: a.stop},
 					PushButton{AssignTo: &a.exportBtn, Text: "导出报告", Enabled: false, OnClicked: a.export},
 					Label{AssignTo: &a.status, Text: "就绪"},
 				},
 			},
 			Label{Text: "处理日志（每文件一行）："},
-			TextEdit{AssignTo: &a.logEdit, ReadOnly: true, VScroll: true, MinSize: Size{Width: 680, Height: 180}},
+			TextEdit{AssignTo: &a.logEdit, ReadOnly: true, VScroll: true, MinSize: Size{Width: 700, Height: 160}},
 		},
 	}).Create(); err != nil {
 		return err
@@ -135,6 +159,28 @@ func (a *app) onInPlaceChanged() {
 	enabled := !a.inPlaceChk.Checked()
 	a.outEdit.SetEnabled(enabled)
 	a.outBrowseBtn.SetEnabled(enabled)
+}
+
+func (a *app) browseStyle() {
+	dlg := new(walk.FileDialog)
+	dlg.Title = "选择 .clang-format 文件"
+	dlg.Filter = "所有文件 (*.*)|*.*"
+	ok, err := dlg.ShowOpen(a.mw)
+	if err != nil {
+		walk.MsgBox(a.mw, "错误", err.Error(), walk.MsgBoxIconError)
+		return
+	}
+	if ok {
+		a.styleEdit.SetText(dlg.FilePath)
+	}
+}
+
+func formatResultLine(res clangfmt.FileResult) string {
+	line := fmt.Sprintf("[%s]\t%s", res.Status, res.RelPath)
+	if res.Note != "" {
+		line += "\t" + res.Note
+	}
+	return line
 }
 
 func (a *app) targetEncoding() encodingx.Encoding {
@@ -179,22 +225,32 @@ func (a *app) start() {
 	a.rep = nil
 	a.exportBtn.SetEnabled(false)
 	a.startBtn.SetEnabled(false)
+	a.formatBtn.SetEnabled(false)
 	a.stopBtn.SetEnabled(true)
 	a.logEdit.SetText("")
 	a.log("开始转换: " + src + " -> " + descOut)
 	if !inPlace && out == "" {
 		a.log("输出目录为空，默认使用同级目录（同名非空时自动加 _1/_2）")
 	}
+	if a.formatChk.Checked() {
+		a.log("转换完成后将按 .clang-format 格式化目标文件")
+	}
 	a.status.SetText("正在处理…")
 
 	opts := engine.Options{
-		SrcDir:        src,
-		DesiredOutDir: out,
-		Target:        a.targetEncoding(),
-		SkipDirNames:  a.lines(a.skipEdit.Text()),
-		TextExts:      a.lines(a.extEdit.Text()),
-		Cancel:        a.stopCh,
-		InPlace:       inPlace,
+		SrcDir:           src,
+		DesiredOutDir:    out,
+		Target:           a.targetEncoding(),
+		SkipDirNames:     a.lines(a.skipEdit.Text()),
+		TextExts:         a.lines(a.extEdit.Text()),
+		Cancel:           a.stopCh,
+		InPlace:          inPlace,
+		Format:           a.formatChk.Checked(),
+		FormatConfigFile: strings.TrimSpace(a.styleEdit.Text()),
+		FormatExts:       a.lines(a.fmtExtEdit.Text()),
+		FormatProgress: func(res clangfmt.FileResult) {
+			a.appendLog(formatResultLine(res))
+		},
 	}
 	go func() {
 		rep, err := engine.Run(opts, func(res engine.FileResult) {
@@ -209,6 +265,7 @@ func (a *app) start() {
 		})
 		a.mw.Synchronize(func() {
 			a.startBtn.SetEnabled(true)
+			a.formatBtn.SetEnabled(true)
 			a.stopBtn.SetEnabled(false)
 			if err != nil {
 				a.status.SetText("出错")
@@ -231,17 +288,85 @@ func (a *app) start() {
 			}
 			a.log(fmt.Sprintf("统计: 已转换 %d | 无需转换 %d | 原样复制 %d | 转换失败 %d | 跳过 %d",
 				converted, noChange, copied, failed, skipped))
+			var fmtSummary string
+			if rep.Format != nil {
+				ff, fu, fx := rep.Format.Counts()
+				fmtSummary = fmt.Sprintf("格式化: 已格式化 %d | 无需格式化 %d | 格式化失败 %d（风格来源：%s）",
+					ff, fu, fx, rep.Format.StyleSource)
+				a.log(fmtSummary)
+			}
 			if rep.InPlace {
 				walk.MsgBox(a.mw, "完成", fmt.Sprintf(
-					"%s\n\n原地转换（已备份原工程）\n备份目录: %s\n已转换: %d\n无需转换: %d\n原样复制: %d\n转换失败: %d\n跳过: %d",
-					state, rep.BackupDir, converted, noChange, copied, failed, skipped),
+					"%s\n\n原地转换（已备份原工程）\n备份目录: %s\n已转换: %d\n无需转换: %d\n原样复制: %d\n转换失败: %d\n跳过: %d\n%s",
+					state, rep.BackupDir, converted, noChange, copied, failed, skipped, fmtSummary),
 					walk.MsgBoxIconInformation)
 			} else {
 				walk.MsgBox(a.mw, "完成", fmt.Sprintf(
-					"%s\n\n实际输出目录: %s\n已转换: %d\n无需转换: %d\n原样复制: %d\n转换失败: %d\n跳过: %d",
-					state, rep.OutDir, converted, noChange, copied, failed, skipped),
+					"%s\n\n实际输出目录: %s\n已转换: %d\n无需转换: %d\n原样复制: %d\n转换失败: %d\n跳过: %d\n%s",
+					state, rep.OutDir, converted, noChange, copied, failed, skipped, fmtSummary),
 					walk.MsgBoxIconInformation)
 			}
+		})
+	}()
+}
+
+// formatOnly 独立「仅格式化」：先完整备份源工程，再原地按 .clang-format 格式化。
+func (a *app) formatOnly() {
+	src := strings.TrimSpace(a.srcEdit.Text())
+	if src == "" {
+		walk.MsgBox(a.mw, "提示", "请先选择源工程目录。", walk.MsgBoxIconInformation)
+		return
+	}
+	if _, err := os.Stat(src); err != nil {
+		walk.MsgBox(a.mw, "错误", "源目录不存在: "+src, walk.MsgBoxIconError)
+		return
+	}
+	a.stopCh = make(chan struct{})
+	a.rep = nil
+	a.exportBtn.SetEnabled(false)
+	a.startBtn.SetEnabled(false)
+	a.formatBtn.SetEnabled(false)
+	a.stopBtn.SetEnabled(true)
+	a.logEdit.SetText("")
+	a.log("开始仅格式化: " + src + "（先自动备份原工程）")
+	a.status.SetText("正在处理…")
+
+	opts := engine.FormatOptions{
+		SrcDir:           src,
+		SkipDirNames:     a.lines(a.skipEdit.Text()),
+		FormatConfigFile: strings.TrimSpace(a.styleEdit.Text()),
+		FormatExts:       a.lines(a.fmtExtEdit.Text()),
+		Cancel:           a.stopCh,
+	}
+	go func() {
+		rep, err := engine.RunFormat(opts, func(res clangfmt.FileResult) {
+			a.appendLog(formatResultLine(res))
+		})
+		a.mw.Synchronize(func() {
+			a.startBtn.SetEnabled(true)
+			a.formatBtn.SetEnabled(true)
+			a.stopBtn.SetEnabled(false)
+			if err != nil {
+				a.status.SetText("出错")
+				a.log("错误: " + err.Error())
+				walk.MsgBox(a.mw, "错误", err.Error(), walk.MsgBoxIconError)
+				return
+			}
+			a.rep = rep
+			a.exportBtn.SetEnabled(true)
+			state := "完成"
+			if rep.Cancelled {
+				state = "已停止（输出不完整）"
+			}
+			ff, fu, fx := rep.Format.Counts()
+			a.status.SetText(state)
+			a.log(fmt.Sprintf("%s。仅格式化（已备份原工程），备份目录: %s", state, rep.BackupDir))
+			a.log(fmt.Sprintf("统计: 已格式化 %d | 无需格式化 %d | 格式化失败 %d（风格来源：%s）",
+				ff, fu, fx, rep.Format.StyleSource))
+			walk.MsgBox(a.mw, "完成", fmt.Sprintf(
+				"%s\n\n仅格式化（已备份原工程）\n备份目录: %s\n已格式化: %d\n无需格式化: %d\n格式化失败: %d",
+				state, rep.BackupDir, ff, fu, fx),
+				walk.MsgBoxIconInformation)
 		})
 	}()
 }

@@ -3,6 +3,7 @@ package engine
 import (
 	"strings"
 
+	"encfix/internal/clangfmt"
 	"encfix/internal/encodingx"
 )
 
@@ -16,6 +17,14 @@ type Options struct {
 	// InPlace 为 true 时原地转换：先完整备份源工程到同级备份目录，再只改写
 	// 需要转换的白名单文本文件；忽略 DesiredOutDir。
 	InPlace bool
+	// Format 为 true 时，编码转换完成后按 .clang-format 格式化目标文件：
+	// 输出目录模式格式化输出目录，原地模式格式化源目录。
+	Format           bool
+	FormatConfigFile string   // 用户指定的 .clang-format 文件（可选）
+	FormatExePath    string   // 手动指定 clang-format 可执行文件（可选）
+	FormatExts       []string // 格式化扩展名白名单（空=clangfmt.DefaultExts）
+	// FormatProgress 可选：格式化阶段的实时进度回调。
+	FormatProgress func(clangfmt.FileResult)
 }
 
 // DefaultSkipDirs 默认跳过的目录名（整棵子树不复制）。

@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"encfix/internal/clangfmt"
 	"encfix/internal/encodingx"
+	"encfix/internal/fileutil"
 )
 
 type Category string
@@ -40,6 +42,10 @@ type Report struct {
 	// OutDir 等于源目录。
 	InPlace   bool
 	BackupDir string
+	// FormatOnly 为 true 表示独立「仅格式化」模式（无编码转换）。
+	FormatOnly bool
+	// Format 为格式化阶段结果；nil 表示未执行格式化。
+	Format *clangfmt.Result
 }
 
 func (r *Report) Counts() (converted, noChange, copied, failed, skipped int) {
@@ -176,6 +182,30 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 	if err != nil && !errors.Is(err, fs.SkipAll) {
 		return nil, fmt.Errorf("遍历源目录失败: %w", err)
 	}
+	// 编码转换完成后（且未被取消）执行可选格式化；原地模式格式化源目录（已有备份），
+	// 输出目录模式格式化输出目录。
+	if opts.Format && !rep.Cancelled {
+		targetDir := outAbs
+		if opts.InPlace {
+			targetDir = srcAbs
+		}
+		fres, ferr := clangfmt.Format(clangfmt.Options{
+			Dir:        targetDir,
+			StyleDir:   srcAbs,
+			ConfigFile: opts.FormatConfigFile,
+			ExePath:    opts.FormatExePath,
+			Exts:       opts.FormatExts,
+			SkipDirs:   skips,
+			Cancel:     opts.Cancel,
+		}, opts.FormatProgress)
+		if ferr != nil {
+			return nil, fmt.Errorf("格式化失败: %w", ferr)
+		}
+		rep.Format = fres
+		if fres.Cancelled {
+			rep.Cancelled = true
+		}
+	}
 	return rep, nil
 }
 
@@ -283,28 +313,10 @@ func processFileInPlace(path, rel string, whiteSet map[string]bool, target encod
 			emit(FileResult{RelPath: rel, Category: CatNoChange, SrcEnc: src})
 			return
 		}
-		if err := replaceFile(path, out); err != nil {
+		if err := fileutil.ReplaceFile(path, out); err != nil {
 			emit(FileResult{RelPath: rel, Category: CatFailed, SrcEnc: src, Note: "写入失败，保留原文件: " + err.Error()})
 			return
 		}
 		emit(FileResult{RelPath: rel, Category: CatConverted, SrcEnc: src})
 	}
-}
-
-// replaceFile 以同目录临时文件 + 原子改名的方式替换原文件，保留原文件权限位。
-func replaceFile(path string, data []byte) error {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	tmp := path + ".encfix.tmp"
-	if err := os.WriteFile(tmp, data, fi.Mode().Perm()); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
 }

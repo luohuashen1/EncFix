@@ -1,0 +1,61 @@
+# 语言: Cpp (适用于C/C++/Java等)
+Language: Cpp
+# 基础风格: LLVM (风格中性，广泛兼容，作为良好的起点)
+BasedOnStyle: LLVM
+# ========== 缩进与基础布局 ==========
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+IndentCaseLabels: true
+IndentPPDirectives: None
+NamespaceIndentation: None
+# ========== 大括号与括号排版 ==========
+# 大括号风格: Attach (紧凑), Linux (类K&R), Allman (换行)
+BreakBeforeBraces: Allman
+# 当 BreakBeforeBraces 为 Custom 时，启用精细控制
+# BraceWrapping:
+# AfterFunction: true
+# AfterClass: false
+# AfterControlStatement: false
+# ...
+# 开括号后对齐参数 (提升可读性)
+AlignAfterOpenBracket: Align
+# ========== 指针与引用对齐 ==========
+# 强制指定指针符号位置，不推断
+DerivePointerAlignment: false
+PointerAlignment: Left # 例如: int* ptr;
+# ========== 换行与行宽 ==========
+# 每行最大字符数，120是现代屏幕的常用值
+ColumnLimit: 120
+# 对齐连续赋值语句和声明，使代码更整齐
+AlignConsecutiveAssignments: false
+AlignConsecutiveDeclarations: false
+# 对齐行尾注释
+AlignTrailingComments: true
+# ========== 函数与参数换行 ==========
+# 参数较多时，允许在下一行继续写
+AllowAllParametersOfDeclarationOnNextLine: true
+# 短函数可以放在一行 (例如简单的get/set函数)
+AllowShortFunctionsOnASingleLine: InlineOnly
+# 参数换行时，尽量打包 (每个参数不一定单独一行)
+BinPackParameters: true
+# ========== 短语句控制 ==========
+# 不允许短if语句在同一行，避免潜在错误
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: false
+# ========== 包含文件处理 ==========
+# 不自动排序包含文件，避免破坏特定依赖顺序
+SortIncludes: false
+# 如果要排序，可以设置: SortIncludes: true
+# ========== 其他选项 ==========
+# 对齐连续宏定义 (可选)
+AlignConsecutiveMacros: AcrossComments
+# 修复命名空间注释
+FixNamespaceComments: true
+# 允许短块在同一行 (如简单的if块)
+AllowShortBlocksOnASingleLine: Never
+
+# 关闭部分代码块的格式化
+# // clang-format off
+# // clang-format on

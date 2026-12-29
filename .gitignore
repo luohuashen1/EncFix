@@ -1,5 +1,7 @@
 # 构建产物与本地工具链
 EncFix.exe
 *.exe
+# 内嵌的 clang-format 可执行文件需要入库
+!internal/clangfmt/clang-format.exe
 .tools/
 dist/
