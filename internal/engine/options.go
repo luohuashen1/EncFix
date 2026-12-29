@@ -13,6 +13,9 @@ type Options struct {
 	SkipDirNames  []string
 	TextExts      []string
 	Cancel        <-chan struct{}
+	// InPlace 为 true 时原地转换：先完整备份源工程到同级备份目录，再只改写
+	// 需要转换的白名单文本文件；忽略 DesiredOutDir。
+	InPlace bool
 }
 
 // DefaultSkipDirs 默认跳过的目录名（整棵子树不复制）。

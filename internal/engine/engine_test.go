@@ -382,3 +382,179 @@ func TestRunWithEmptyDesiredOutCollision(t *testing.T) {
 		t.Fatal("既有文件被覆盖")
 	}
 }
+
+// writeTree 在 dir 下按相对路径写入若干文件。
+func writeTree(t *testing.T, dir string, files map[string][]byte) {
+	t.Helper()
+	for rel, data := range files {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestResolveBackupDir(t *testing.T) {
+	base := t.TempDir()
+	parent := filepath.Join(base, "parent")
+	src := filepath.Join(parent, "my_project")
+	now := time.Date(2026, 9, 5, 15, 30, 12, 0, time.Local)
+
+	got, err := ResolveBackupDir(src, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(parent, "my_project_backup_20260905_153012")
+	if got != want {
+		t.Fatalf("ResolveBackupDir = %q, want %q", got, want)
+	}
+	// 同名非空目录已存在 → _1
+	if err := os.MkdirAll(want, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(want, "occupied.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := ResolveBackupDir(src, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want2 := want + "_1"; got2 != want2 {
+		t.Fatalf("ResolveBackupDir(collision) = %q, want %q", got2, want2)
+	}
+}
+
+// TestRunInPlace 验证原地转换：需要转换的文本文件被就地改写；无需转换、
+// 白名单外、跳过目录内的文件字节完全不变；同时在源目录同级生成完整备份。
+func TestRunInPlace(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "my_project")
+	origGBK := gbkBytes("int main() { printf(\"你好，世界\"); }")
+	writeTree(t, src, map[string][]byte{
+		"a.c":             origGBK,
+		"b.py":            []byte("# coding 你好\nprint('hello')"),
+		"c.txt":           []byte("plain ascii"),
+		"d.png":           {0x89, 0x50, 0x4E, 0x47, 0xFF, 0x00, 0x81},
+		"e.dat":           []byte("some text with utf8 \xe4\xbd\xa0"),
+		"sub/keep.go":     gbkBytes("package sub // 你好"),
+		"sub/.git/config": []byte("git internal"),
+		"bin/app.bin":     {0x00, 0x01, 0x02},
+	})
+
+	rep, err := Run(Options{SrcDir: src, InPlace: true, Target: encodingx.UTF8}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 需要转换的文件已原地转为 UTF-8
+	data, _ := os.ReadFile(filepath.Join(src, "a.c"))
+	if !bytes.Contains(data, []byte("你好，世界")) {
+		t.Fatalf("a.c 未原地转为 UTF-8: % x", data)
+	}
+	if bytes.Contains(data, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatal("输出不得含 UTF-8 BOM")
+	}
+	data, _ = os.ReadFile(filepath.Join(src, "sub", "keep.go"))
+	if !bytes.Contains(data, []byte("你好")) {
+		t.Fatalf("keep.go 未原地转换: % x", data)
+	}
+	// 无需转换/白名单外/跳过目录：字节完全不变
+	unchanged := map[string][]byte{
+		"b.py":            []byte("# coding 你好\nprint('hello')"),
+		"c.txt":           []byte("plain ascii"),
+		"d.png":           {0x89, 0x50, 0x4E, 0x47, 0xFF, 0x00, 0x81},
+		"e.dat":           []byte("some text with utf8 \xe4\xbd\xa0"),
+		"sub/.git/config": []byte("git internal"),
+		"bin/app.bin":     {0x00, 0x01, 0x02},
+	}
+	for rel, want := range unchanged {
+		got, rerr := os.ReadFile(filepath.Join(src, filepath.FromSlash(rel)))
+		if rerr != nil {
+			t.Fatalf("%s: %v", rel, rerr)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%s 被意外改动: % x", rel, got)
+		}
+	}
+	// 备份位于源目录同级，保存的是转换前的原字节，且完整包含跳过目录内容
+	if !rep.InPlace {
+		t.Fatal("Report.InPlace 应为 true")
+	}
+	if rep.BackupDir == "" {
+		t.Fatal("Report.BackupDir 为空")
+	}
+	if filepath.Dir(filepath.Clean(rep.BackupDir)) != filepath.Clean(root) {
+		t.Fatalf("备份目录应在源目录同级: %q", rep.BackupDir)
+	}
+	if !strings.HasPrefix(filepath.Base(rep.BackupDir), "my_project_backup_") {
+		t.Fatalf("备份目录名不符合 <工程名>_backup_<时间>: %q", rep.BackupDir)
+	}
+	backupA, _ := os.ReadFile(filepath.Join(rep.BackupDir, "a.c"))
+	if !bytes.Equal(backupA, origGBK) {
+		t.Fatalf("备份中的 a.c 应为转换前的原 GBK 字节: % x", backupA)
+	}
+	backupGit, _ := os.ReadFile(filepath.Join(rep.BackupDir, "sub", ".git", "config"))
+	if string(backupGit) != "git internal" {
+		t.Fatal("备份应完整包含跳过目录中的文件")
+	}
+	// 分类：a.c、keep.go 已转换；b.py、c.txt 无需转换；跳过 .git、bin 目录
+	converted, noChange, copied, failed, skipped := rep.Counts()
+	if converted != 2 || noChange != 2 || copied != 0 || failed != 0 || skipped != 2 {
+		t.Fatalf("counts = %d/%d/%d/%d/%d, want 2/2/0/0/2", converted, noChange, copied, failed, skipped)
+	}
+	// 白名单外文件不进报告
+	for _, r := range rep.Results {
+		if r.RelPath == "d.png" || r.RelPath == "e.dat" {
+			t.Fatalf("原地模式不应报告白名单外文件: %s", r.RelPath)
+		}
+	}
+}
+
+// TestRunInPlaceUnrepresentableKeepsOriginal 验证：目标编码无法表示某些字符时，
+// 原文件保持原样，并记为转换失败。
+func TestRunInPlaceUnrepresentableKeepsOriginal(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	emoji := []byte("emoji \xF0\x9F\x98\x80 here")
+	writeTree(t, src, map[string][]byte{"bad.py": emoji})
+
+	rep, err := Run(Options{SrcDir: src, InPlace: true, Target: encodingx.GBK}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(src, "bad.py"))
+	if !bytes.Equal(data, emoji) {
+		t.Fatalf("转换失败时原文件应保持不变: % x", data)
+	}
+	if len(rep.Results) != 1 || rep.Results[0].Category != CatFailed {
+		t.Fatalf("results = %+v", rep.Results)
+	}
+	if rep.BackupDir == "" {
+		t.Fatal("备份目录为空")
+	}
+}
+
+func TestWriteReportInPlace(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "proj")
+	writeTree(t, src, map[string][]byte{"a.c": gbkBytes("// 你好")})
+	rep, err := Run(Options{SrcDir: src, InPlace: true, Target: encodingx.UTF8}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := WriteReport(&buf, rep); err != nil {
+		t.Fatal(err)
+	}
+	s := buf.String()
+	for _, want := range []string{"原地转换", "备份目录", rep.BackupDir} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("report missing %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "实际输出目录") {
+		t.Fatalf("原地报告不应含 实际输出目录:\n%s", s)
+	}
+}

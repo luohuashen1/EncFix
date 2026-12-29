@@ -140,3 +140,53 @@ func TestRunConvertNoOutDefaultsToSibling(t *testing.T) {
 		t.Fatalf("输出未转 UTF-8: % x", outData)
 	}
 }
+
+func TestRunConvertInPlace(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "my_project")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.c"), gbkBytes("// 你好"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"convert", "-src", src, "-inplace", "-target", "utf-8"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr.String())
+	}
+	// 源文件已原地转为 UTF-8
+	data, err := os.ReadFile(filepath.Join(src, "a.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte("你好")) {
+		t.Fatalf("未原地转换: % x", data)
+	}
+	if !strings.Contains(stdout.String(), "备份目录") {
+		t.Fatalf("stdout 缺少备份目录:\n%s", stdout.String())
+	}
+	// 同级存在备份目录
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), "my_project_backup_") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("未生成备份目录")
+	}
+}
+
+func TestRunConvertInPlaceOutConflict(t *testing.T) {
+	src := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"convert", "-src", src, "-inplace", "-out", filepath.Join(t.TempDir(), "o")}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("inplace + out want 2, got %d", code)
+	}
+}

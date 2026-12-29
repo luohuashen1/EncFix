@@ -14,17 +14,19 @@ import (
 )
 
 type app struct {
-	mw        *walk.MainWindow
-	srcEdit   *walk.LineEdit
-	outEdit   *walk.LineEdit
-	targetBox *walk.ComboBox
-	skipEdit  *walk.TextEdit
-	extEdit   *walk.TextEdit
-	logEdit   *walk.TextEdit
-	status    *walk.Label
-	startBtn  *walk.PushButton
-	stopBtn   *walk.PushButton
-	exportBtn *walk.PushButton
+	mw           *walk.MainWindow
+	srcEdit      *walk.LineEdit
+	outEdit      *walk.LineEdit
+	outBrowseBtn *walk.PushButton
+	inPlaceChk   *walk.CheckBox
+	targetBox    *walk.ComboBox
+	skipEdit     *walk.TextEdit
+	extEdit      *walk.TextEdit
+	logEdit      *walk.TextEdit
+	status       *walk.Label
+	startBtn     *walk.PushButton
+	stopBtn      *walk.PushButton
+	exportBtn    *walk.PushButton
 
 	stopCh chan struct{}
 	rep    *engine.Report
@@ -59,7 +61,13 @@ func (a *app) build() error {
 					PushButton{Text: "浏览…", OnClicked: a.browseSrc},
 					Label{Text: "输出目录(可留空，默认同级):"},
 					LineEdit{AssignTo: &a.outEdit},
-					PushButton{Text: "浏览…", OnClicked: a.browseOut},
+					PushButton{AssignTo: &a.outBrowseBtn, Text: "浏览…", OnClicked: a.browseOut},
+					CheckBox{
+						AssignTo:         &a.inPlaceChk,
+						Text:             "原地转换（先自动备份原工程，再修改源文件）",
+						ColumnSpan:       3,
+						OnCheckedChanged: a.onInPlaceChanged,
+					},
 				},
 			},
 			GroupBox{
@@ -123,6 +131,12 @@ func (a *app) browseDir(edit *walk.LineEdit) {
 	}
 }
 
+func (a *app) onInPlaceChanged() {
+	enabled := !a.inPlaceChk.Checked()
+	a.outEdit.SetEnabled(enabled)
+	a.outBrowseBtn.SetEnabled(enabled)
+}
+
 func (a *app) targetEncoding() encodingx.Encoding {
 	if a.targetBox.CurrentIndex() == 1 {
 		return encodingx.GBK
@@ -153,8 +167,12 @@ func (a *app) start() {
 		return
 	}
 	// 输出目录留空：由引擎自动落到源工程同级的默认目录，这里先算出来给用户看。
+	// 原地转换模式下忽略输出目录，改由引擎先备份再修改源文件。
+	inPlace := a.inPlaceChk.Checked()
 	descOut := out
-	if descOut == "" {
+	if inPlace {
+		descOut = "原地转换（先自动备份原工程）"
+	} else if descOut == "" {
 		descOut = engine.DefaultOutDir(src, a.targetEncoding())
 	}
 	a.stopCh = make(chan struct{})
@@ -164,7 +182,7 @@ func (a *app) start() {
 	a.stopBtn.SetEnabled(true)
 	a.logEdit.SetText("")
 	a.log("开始转换: " + src + " -> " + descOut)
-	if out == "" {
+	if !inPlace && out == "" {
 		a.log("输出目录为空，默认使用同级目录（同名非空时自动加 _1/_2）")
 	}
 	a.status.SetText("正在处理…")
@@ -176,6 +194,7 @@ func (a *app) start() {
 		SkipDirNames:  a.lines(a.skipEdit.Text()),
 		TextExts:      a.lines(a.extEdit.Text()),
 		Cancel:        a.stopCh,
+		InPlace:       inPlace,
 	}
 	go func() {
 		rep, err := engine.Run(opts, func(res engine.FileResult) {
@@ -205,13 +224,24 @@ func (a *app) start() {
 				state = "已停止（输出不完整）"
 			}
 			a.status.SetText(state)
-			a.log(fmt.Sprintf("%s。实际输出目录: %s", state, rep.OutDir))
+			if rep.InPlace {
+				a.log(fmt.Sprintf("%s。原地转换（已备份原工程），备份目录: %s", state, rep.BackupDir))
+			} else {
+				a.log(fmt.Sprintf("%s。实际输出目录: %s", state, rep.OutDir))
+			}
 			a.log(fmt.Sprintf("统计: 已转换 %d | 无需转换 %d | 原样复制 %d | 转换失败 %d | 跳过 %d",
 				converted, noChange, copied, failed, skipped))
-			walk.MsgBox(a.mw, "完成", fmt.Sprintf(
-				"%s\n\n实际输出目录: %s\n已转换: %d\n无需转换: %d\n原样复制: %d\n转换失败: %d\n跳过: %d",
-				state, rep.OutDir, converted, noChange, copied, failed, skipped),
-				walk.MsgBoxIconInformation)
+			if rep.InPlace {
+				walk.MsgBox(a.mw, "完成", fmt.Sprintf(
+					"%s\n\n原地转换（已备份原工程）\n备份目录: %s\n已转换: %d\n无需转换: %d\n原样复制: %d\n转换失败: %d\n跳过: %d",
+					state, rep.BackupDir, converted, noChange, copied, failed, skipped),
+					walk.MsgBoxIconInformation)
+			} else {
+				walk.MsgBox(a.mw, "完成", fmt.Sprintf(
+					"%s\n\n实际输出目录: %s\n已转换: %d\n无需转换: %d\n原样复制: %d\n转换失败: %d\n跳过: %d",
+					state, rep.OutDir, converted, noChange, copied, failed, skipped),
+					walk.MsgBoxIconInformation)
+			}
 		})
 	}()
 }

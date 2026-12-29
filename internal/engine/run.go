@@ -36,6 +36,10 @@ type Report struct {
 	Cancelled bool
 	StartedAt time.Time
 	Results   []FileResult
+	// InPlace 为 true 表示原地转换；此时 BackupDir 是转换前生成的完整备份目录，
+	// OutDir 等于源目录。
+	InPlace   bool
+	BackupDir string
 }
 
 func (r *Report) Counts() (converted, noChange, copied, failed, skipped int) {
@@ -68,7 +72,8 @@ func cancelled(c <-chan struct{}) bool {
 	}
 }
 
-// Run 遍历 src 目录，把文本文件统一重编码为目标编码并镜像输出到新目录。
+// Run 遍历 src 目录，把文本文件统一重编码为目标编码并镜像输出到新目录；
+// 当 opts.InPlace 为 true 时先完整备份源工程，再原地只改写需要转换的文本文件。
 func Run(opts Options, progress func(FileResult)) (*Report, error) {
 	fi, err := os.Stat(opts.SrcDir)
 	if err != nil || !fi.IsDir() {
@@ -78,23 +83,39 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 	if target == encodingx.Unknown {
 		target = encodingx.UTF8
 	}
-	// DesiredOutDir 为空时默认输出到源工程同级的 <工程名>_<目标编码> 目录。
-	if strings.TrimSpace(opts.DesiredOutDir) == "" {
-		opts.DesiredOutDir = DefaultOutDir(opts.SrcDir, target)
-	}
 	srcAbs, _ := filepath.Abs(opts.SrcDir)
-	out, err := ResolveOutDir(opts.DesiredOutDir)
-	if err != nil {
-		return nil, fmt.Errorf("解析输出目录失败: %w", err)
-	}
-	outAbs, _ := filepath.Abs(out)
-	if outAbs == srcAbs || isInside(srcAbs, outAbs) {
-		return nil, fmt.Errorf("输出目录不能位于源目录内: %s", out)
-	}
-	// 前置创建输出根目录：若创建失败（ACL 拒绝、磁盘满等），作为致命错误返回，
-	// 而不是等到逐文件写入时才以单文件失败形式静默暴露。
-	if err := os.MkdirAll(outAbs, 0o755); err != nil {
-		return nil, fmt.Errorf("创建输出目录失败: %w", err)
+	var outAbs string
+	var rep *Report
+	if opts.InPlace {
+		// 先完整备份源工程，备份失败则不修改源工程。
+		backupDir, berr := backupSource(srcAbs, time.Now())
+		if berr != nil {
+			return nil, fmt.Errorf("备份原工程失败: %w", berr)
+		}
+		outAbs = srcAbs
+		rep = &Report{
+			SrcDir: srcAbs, OutDir: srcAbs, Target: target,
+			StartedAt: time.Now(), InPlace: true, BackupDir: backupDir,
+		}
+	} else {
+		// DesiredOutDir 为空时默认输出到源工程同级的 <工程名>_<目标编码> 目录。
+		if strings.TrimSpace(opts.DesiredOutDir) == "" {
+			opts.DesiredOutDir = DefaultOutDir(opts.SrcDir, target)
+		}
+		out, oerr := ResolveOutDir(opts.DesiredOutDir)
+		if oerr != nil {
+			return nil, fmt.Errorf("解析输出目录失败: %w", oerr)
+		}
+		outAbs, _ = filepath.Abs(out)
+		if outAbs == srcAbs || isInside(srcAbs, outAbs) {
+			return nil, fmt.Errorf("输出目录不能位于源目录内: %s", out)
+		}
+		// 前置创建输出根目录：若创建失败（ACL 拒绝、磁盘满等），作为致命错误返回，
+		// 而不是等到逐文件写入时才以单文件失败形式静默暴露。
+		if err := os.MkdirAll(outAbs, 0o755); err != nil {
+			return nil, fmt.Errorf("创建输出目录失败: %w", err)
+		}
+		rep = &Report{SrcDir: srcAbs, OutDir: outAbs, Target: target, StartedAt: time.Now()}
 	}
 
 	skips := opts.SkipDirNames
@@ -107,8 +128,6 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 	}
 	skipSet := dirSet(skips)
 	whiteSet := extSet(exts)
-
-	rep := &Report{SrcDir: srcAbs, OutDir: outAbs, Target: target, StartedAt: time.Now()}
 
 	if progress == nil {
 		progress = func(FileResult) {}
@@ -147,7 +166,11 @@ func Run(opts Options, progress func(FileResult)) (*Report, error) {
 			}
 			return nil
 		}
-		processFile(path, rel, outAbs, whiteSet, target, emit)
+		if opts.InPlace {
+			processFileInPlace(path, rel, whiteSet, target, emit)
+		} else {
+			processFile(path, rel, outAbs, whiteSet, target, emit)
+		}
 		return nil
 	})
 	if err != nil && !errors.Is(err, fs.SkipAll) {
@@ -220,4 +243,68 @@ func writeRaw(dst string, data []byte, rel string, cat Category, src encodingx.E
 		return
 	}
 	emit(FileResult{RelPath: rel, Category: cat, SrcEnc: src, Note: note})
+}
+
+// processFileInPlace 原地转换单个文件：仅改写白名单内、需要转换的文本文件。
+// 已是目标编码/ASCII/无法识别编码/转换失败的文件保持原样；白名单外文件直接
+// 跳过且不进报告。
+func processFileInPlace(path, rel string, whiteSet map[string]bool, target encodingx.Encoding, emit func(FileResult)) {
+	ext := strings.ToLower(filepath.Ext(path))
+	if !whiteSet[ext] {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		emit(FileResult{RelPath: rel, Category: CatFailed, Note: "读取失败: " + err.Error()})
+		return
+	}
+	src := encodingx.Detect(data)
+	switch src {
+	case encodingx.ASCII:
+		emit(FileResult{RelPath: rel, Category: CatNoChange, SrcEnc: src})
+	case encodingx.Unknown:
+		emit(FileResult{RelPath: rel, Category: CatNoChange, SrcEnc: src, Note: "无法识别编码，未改动"})
+	default:
+		if (src == encodingx.GBK && target == encodingx.GBK) ||
+			(src == encodingx.UTF8 && target == encodingx.UTF8) {
+			emit(FileResult{RelPath: rel, Category: CatNoChange, SrcEnc: src})
+			return
+		}
+		out, cerr := encodingx.Convert(data, src, target)
+		if cerr != nil {
+			if errors.Is(cerr, encodingx.ErrUnrepresentable) {
+				emit(FileResult{RelPath: rel, Category: CatFailed, SrcEnc: src, Note: "目标编码无法表示部分字符，保留原文件"})
+			} else {
+				emit(FileResult{RelPath: rel, Category: CatFailed, SrcEnc: src, Note: "转换失败，保留原文件: " + cerr.Error()})
+			}
+			return
+		}
+		if string(out) == string(data) {
+			emit(FileResult{RelPath: rel, Category: CatNoChange, SrcEnc: src})
+			return
+		}
+		if err := replaceFile(path, out); err != nil {
+			emit(FileResult{RelPath: rel, Category: CatFailed, SrcEnc: src, Note: "写入失败，保留原文件: " + err.Error()})
+			return
+		}
+		emit(FileResult{RelPath: rel, Category: CatConverted, SrcEnc: src})
+	}
+}
+
+// replaceFile 以同目录临时文件 + 原子改名的方式替换原文件，保留原文件权限位。
+func replaceFile(path string, data []byte) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".encfix.tmp"
+	if err := os.WriteFile(tmp, data, fi.Mode().Perm()); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }

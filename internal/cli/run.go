@@ -30,9 +30,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `EncFix 编码统一工具
 用法:
-  encfix convert -src <源目录> [-out <输出目录>] [-target utf-8|gbk|gb2312] [-report 报告输出目录] [-add-ext .vue,.tsx] [-skip-dirs 目录名,...]
+  encfix convert -src <源目录> [-out <输出目录> | -inplace] [-target utf-8|gbk|gb2312] [-report 报告输出目录] [-add-ext .vue,.tsx] [-skip-dirs 目录名,...]
 
 -out 省略时默认输出到源工程同级的 <工程名>_<目标编码> 目录（如 my_project_utf8）；
+-inplace 原地转换：先完整备份源工程到同级 <工程名>_backup_<时间> 目录，再只改写需要转换的文件；
+-inplace 与 -out 不能同时使用。
 报告文件名自动生成为 <工程目录名>_<年月日>_<时分秒>.md；不带参数启动进入图形界面。`)
 }
 
@@ -43,6 +45,7 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 	out := fs.String("out", "", "期望输出目录(可选；省略时自动输出到源工程同级)")
 	target := fs.String("target", "utf-8", "目标编码: utf-8|gbk|gb2312")
 	report := fs.String("report", "", "报告输出目录(可选，文件名自动生成)")
+	inplace := fs.Bool("inplace", false, "原地转换：先自动备份原工程，再修改源文件（与 -out 互斥）")
 	var addExts, skipDirs multiFlag
 	fs.Var(&addExts, "add-ext", "追加白名单扩展名(逗号分隔，可重复)")
 	fs.Var(&skipDirs, "skip-dirs", "追加跳过目录名(逗号分隔，可重复)")
@@ -59,6 +62,10 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "必须提供 -src 参数（-out 可省略：默认输出到源工程同级的 <工程名>_<目标编码> 目录）")
 		return 2
 	}
+	if *inplace && strings.TrimSpace(*out) != "" {
+		fmt.Fprintln(stderr, "错误: -inplace 与 -out 不能同时使用")
+		return 2
+	}
 
 	exts := append([]string{}, engine.DefaultTextExts...)
 	exts = append(exts, addExts.split()...)
@@ -71,6 +78,7 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 		Target:        tgt,
 		TextExts:      exts,
 		SkipDirNames:  skips,
+		InPlace:       *inplace,
 	}
 	rep, err := engine.Run(opts, func(res engine.FileResult) {
 		line := fmt.Sprintf("[%s]\t%s", res.Category, res.RelPath)
@@ -88,7 +96,11 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 	}
 
 	converted, noChange, copied, failed, skipped := rep.Counts()
-	fmt.Fprintf(stdout, "\n实际输出目录: %s\n", rep.OutDir)
+	if rep.InPlace {
+		fmt.Fprintf(stdout, "\n原地转换（已备份原工程）\n备份目录: %s\n", rep.BackupDir)
+	} else {
+		fmt.Fprintf(stdout, "\n实际输出目录: %s\n", rep.OutDir)
+	}
 	if rep.Cancelled {
 		fmt.Fprintln(stdout, "状态: 已停止（输出不完整）")
 	}

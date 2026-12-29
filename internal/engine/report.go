@@ -61,9 +61,18 @@ func WriteReport(w io.Writer, r *Report) error {
 		"",
 		"- **状态：** " + state,
 		"- **源目录：** `" + r.SrcDir + "`",
-		"- **实际输出目录：** `" + r.OutDir + "`",
-		"- **目标编码：** `" + r.Target.String() + "`",
-		"- **开始时间：** " + r.StartedAt.Format("2006-01-02 15:04:05"),
+	}
+	if r.InPlace {
+		lines = append(lines,
+			"- **模式：** 原地转换（已备份原工程）",
+			"- **备份目录：** `"+r.BackupDir+"`",
+		)
+	} else {
+		lines = append(lines, "- **实际输出目录：** `"+r.OutDir+"`")
+	}
+	lines = append(lines,
+		"- **目标编码：** `"+r.Target.String()+"`",
+		"- **开始时间：** "+r.StartedAt.Format("2006-01-02 15:04:05"),
 		"",
 		"## 统计",
 		"",
@@ -80,7 +89,7 @@ func WriteReport(w io.Writer, r *Report) error {
 		"",
 		"| 分类 | 文件 | 说明 |",
 		"| --- | --- | --- |",
-	}
+	)
 	for _, l := range lines {
 		if _, err := fmt.Fprintln(w, l); err != nil {
 			return err
