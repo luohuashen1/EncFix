@@ -25,7 +25,7 @@
 - 被改写的文件采用「临时文件 + 原子改名」写入，保留原文件权限；中途停止不回滚已改文件，可用备份目录恢复。
 
 ### 格式化（clang-format）
-内置 clang-format 19.1.5，打包在 exe 内部，**无需单独安装**；命令行可用 `-format-exe` 指定外部 clang-format 程序覆盖内置版本。
+内置 clang-format 19.1.5，打包在 exe 内部，**无需单独安装**；命令行可用 `-format-exe` 指定外部 clang-format 程序覆盖内置版本。内嵌的 clang-format 来自 LLVM Project（Apache-2.0 with LLVM Exceptions），许可证见 `third_party/llvm/LICENSE.TXT` 与 `THIRD_PARTY_NOTICES.md`。
 - **风格来源优先级**：`-format-config` / 界面选择的配置文件 > 源工程目录下的 `.clang-format` 或 `_clang-format` > 内置默认风格（默认风格内置在 exe 中）。
 - **默认格式化的扩展名**：`.c .h .cc .cpp .cxx .hpp .hxx .cu .cuh .m .mm .java .js .ts .cs .proto`（界面/命令行可覆盖）。
 - **执行顺序**：转换流程中先完成编码转换，再对目标工程目录格式化（输出目录模式 → 输出目录；原地转换 → 源工程，此时已有备份）。转换被取消或失败时不执行格式化。
