@@ -81,4 +81,4 @@ EncFix.exe format -src D:\proj -format-ext .c,.h -skip-dirs build
 纯 ASCII 与已是目标编码的文件无需转换；白名单外文件一律原样复制（原地模式下白名单外文件不动）。
 
 ## 许可证
-本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)（源可用许可，非 OSI 开源许可）。内嵌的第三方 clang-format 仍遵循 LLVM 的 Apache-2.0 with LLVM Exceptions，详见 `THIRD_PARTY_NOTICES.md`。
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（源可用许可，非 OSI 开源许可）。内嵌的第三方 clang-format 仍遵循 LLVM 的 Apache-2.0 with LLVM Exceptions，详见 `THIRD_PARTY_NOTICES.md`。
